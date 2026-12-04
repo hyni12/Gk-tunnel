@@ -16,7 +16,7 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
   return (
     <nav aria-label="Main" className="flex flex-col gap-0.5">
       {NAV.map(({ href, label, icon: Icon, planned }) => {
-        const active = pathname === href;
+        const active = pathname === href || (href !== "/" && pathname.startsWith(`${href}/`));
         return (
           <Link key={href} href={href} onClick={onNavigate} aria-current={active ? "page" : undefined}
             className={cn("flex h-10 items-center gap-3 rounded-md px-3 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground",
@@ -49,7 +49,7 @@ export function Shell({ name, children }: { name: string; children: ReactNode })
       <aside className="fixed inset-y-0 left-0 hidden w-64 flex-col border-r bg-card lg:flex">
         <div className="flex h-16 items-center border-b px-5"><Brand /></div>
         <div className="flex-1 overflow-y-auto p-3"><NavLinks /></div>
-        <p className="border-t px-5 py-3 font-mono text-xs text-muted-foreground">Phase 1 · Foundation</p>
+        <p className="border-t px-5 py-3 font-mono text-xs text-muted-foreground">Phase 2 · SSH accounts</p>
       </aside>
 
       <dialog ref={drawer} aria-label="Navigation" onClick={(e) => e.target === drawer.current && close()}

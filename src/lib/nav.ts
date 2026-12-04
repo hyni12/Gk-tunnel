@@ -2,7 +2,7 @@ import { Activity, Bell, Cloud, Gauge, LayoutDashboard, Settings, Users } from "
 
 export const NAV = [
   { href: "/", label: "Overview", icon: LayoutDashboard, planned: false },
-  { href: "/accounts", label: "SSH Accounts", icon: Users, planned: true },
+  { href: "/accounts", label: "SSH Accounts", icon: Users, planned: false },
   { href: "/bandwidth", label: "Bandwidth", icon: Gauge, planned: true },
   { href: "/notifications", label: "Notifications", icon: Bell, planned: true },
   { href: "/monitoring", label: "Server Monitoring", icon: Activity, planned: true },

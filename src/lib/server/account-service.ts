@@ -1,0 +1,177 @@
+import type { Prisma, SshAccount } from "../../generated/prisma/client";
+import {
+  endOfDayUtc, gbToMb, mbToGb,
+  type AccountStatus, type AccountView,
+} from "../accounts";
+import type { AuditAction } from "./audit";
+import { db } from "./db";
+import { ProviderError, type SshAccountProvider } from "./ssh/provider";
+
+export class AccountError extends Error {
+  constructor(readonly status: 400 | 404 | 409 | 502, message: string) { super(message); }
+}
+
+export type Actor = { ip?: string };
+
+// One process, so a promise chain keeps account changes from interleaving.
+const globalLock = globalThis as unknown as { accountQueue?: Promise<unknown> };
+function exclusive<T>(task: () => Promise<T>): Promise<T> {
+  const result = (globalLock.accountQueue ?? Promise.resolve()).then(task, task);
+  globalLock.accountQueue = result.catch(() => undefined);
+  return result;
+}
+
+export function statusOf(account: Pick<SshAccount, "suspended" | "expiresAt">, now = new Date()): AccountStatus {
+  if (account.suspended) return "suspended";
+  return account.expiresAt <= now ? "expired" : "active";
+}
+
+function toView(a: SshAccount, currentConnections: number | null = null): AccountView {
+  return {
+    id: a.id, username: a.username, description: a.description, status: statusOf(a), expired: a.expiresAt <= new Date(),
+    expiryDate: a.expiresAt.toISOString().slice(0, 10), bandwidthLimitGb: mbToGb(a.bandwidthLimitMb),
+    maxConnections: a.maxConnections, createdAt: a.createdAt.toISOString(),
+    passwordChangedAt: a.passwordChangedAt.toISOString(),
+    bandwidthUsedBytes: null, currentConnections,
+  };
+}
+
+function statusFilter(status: AccountStatus, now = new Date()): Prisma.SshAccountWhereInput {
+  if (status === "suspended") return { suspended: true };
+  return { suspended: false, expiresAt: status === "active" ? { gt: now } : { lte: now } };
+}
+
+const entry = (action: AuditAction, actor: Actor, detail: string) => ({ action, ipAddress: actor.ip, detail });
+
+export function createAccountService(provider: SshAccountProvider) {
+  async function find(id: number) {
+    const account = await db.sshAccount.findUnique({ where: { id } });
+    if (!account) throw new AccountError(404, "Account not found");
+    return account;
+  }
+
+  /** Runs a provider operation, recording and translating failures. Never logs inputs. */
+  async function onServer(actor: Actor, username: string, operation: () => Promise<void>) {
+    try {
+      await operation();
+    } catch (error) {
+      await db.auditLog.create({ data: entry("account.operation_failed", actor, username) });
+      if (error instanceof ProviderError && error.code !== "failed") throw new AccountError(409, error.message);
+      throw new AccountError(502, "The server operation failed. Nothing was changed in the dashboard.");
+    }
+  }
+
+  /** Server first, then the record and its audit entry together. Undo the server step if saving fails. */
+  async function change(actor: Actor, account: SshAccount, action: AuditAction, data: Prisma.SshAccountUpdateInput,
+    apply: () => Promise<void>, undo?: () => Promise<void>) {
+    await onServer(actor, account.username, apply);
+    try {
+      const [updated] = await db.$transaction([
+        db.sshAccount.update({ where: { id: account.id }, data }),
+        db.auditLog.create({ data: entry(action, actor, account.username) }),
+      ]);
+      return toView(updated);
+    } catch (error) {
+      await undo?.().catch(() => undefined);
+      throw error;
+    }
+  }
+
+  return {
+    async list({ query = "", status }: { query?: string; status?: AccountStatus } = {}) {
+      const q = query.trim().toLowerCase().slice(0, 32);
+      const accounts = await db.sshAccount.findMany({
+        where: status ? statusFilter(status) : {},
+        orderBy: { username: "asc" },
+      });
+      // Matched here because SQL LIKE would treat "_", which usernames may contain, as a wildcard.
+      return accounts.filter((a) => a.username.includes(q)).map((a) => toView(a));
+    },
+
+    async counts() {
+      const [total, active] = await Promise.all([db.sshAccount.count(), db.sshAccount.count({ where: statusFilter("active") })]);
+      return { total, active, inactive: total - active };
+    },
+
+    async get(id: number) {
+      const account = await find(id);
+      const connections = await provider.countConnections(account.username).catch(() => null);
+      return toView(account, connections);
+    },
+
+    create(actor: Actor, input: { username: string; password: string; expiryDate: string; bandwidthLimitGb: number | null; maxConnections: number; description: string }) {
+      return exclusive(async () => {
+        const { username, password, maxConnections, description } = input;
+        if (await db.sshAccount.findUnique({ where: { username } })) throw new AccountError(409, "That username already exists");
+        const expiresAt = endOfDayUtc(input.expiryDate);
+        await onServer(actor, username, () => provider.createUser({ username, password, expiresAt, maxConnections }));
+        try {
+          const [account] = await db.$transaction([
+            db.sshAccount.create({ data: { username, description, expiresAt, maxConnections, bandwidthLimitMb: gbToMb(input.bandwidthLimitGb) } }),
+            db.auditLog.create({ data: entry("account.created", actor, username) }),
+          ]);
+          return toView(account);
+        } catch (error) {
+          await provider.deleteUser(username).catch(() => undefined);
+          throw error;
+        }
+      });
+    },
+
+    setSuspended(actor: Actor, id: number, suspended: boolean) {
+      return exclusive(async () => {
+        const account = await find(id);
+        if (account.suspended === suspended) throw new AccountError(409, suspended ? "Account is already suspended" : "Account is not suspended");
+        return change(actor, account, suspended ? "account.suspended" : "account.reactivated", { suspended },
+          () => provider.setLocked(account.username, suspended),
+          () => provider.setLocked(account.username, account.suspended));
+      });
+    },
+
+    resetPassword(actor: Actor, id: number, password: string) {
+      return exclusive(async () => {
+        const account = await find(id);
+        if (password.toLowerCase() === account.username) throw new AccountError(400, "Password must not be the username");
+        // The old password is not stored, so this step cannot be undone.
+        return change(actor, account, "account.password_reset", { passwordChangedAt: new Date() },
+          () => provider.setPassword(account.username, password));
+      });
+    },
+
+    extendExpiry(actor: Actor, id: number, expiryDate: string) {
+      return exclusive(async () => {
+        const account = await find(id);
+        const expiresAt = endOfDayUtc(expiryDate);
+        if (expiresAt <= account.expiresAt) throw new AccountError(400, "The new expiry date must be later than the current one");
+        return change(actor, account, "account.expiry_extended", { expiresAt },
+          () => provider.setExpiry(account.username, expiresAt),
+          () => provider.setExpiry(account.username, account.expiresAt));
+      });
+    },
+
+    updateLimits(actor: Actor, id: number, input: { bandwidthLimitGb: number | null; maxConnections: number; description: string }) {
+      return exclusive(async () => {
+        const account = await find(id);
+        return change(actor, account, "account.limits_updated",
+          { bandwidthLimitMb: gbToMb(input.bandwidthLimitGb), maxConnections: input.maxConnections, description: input.description },
+          () => provider.setConnectionLimit(account.username, input.maxConnections),
+          () => provider.setConnectionLimit(account.username, account.maxConnections));
+      });
+    },
+
+    remove(actor: Actor, id: number, confirmUsername: string) {
+      return exclusive(async () => {
+        const account = await find(id);
+        if (confirmUsername !== account.username) throw new AccountError(400, "Type the exact username to confirm deletion");
+        await onServer(actor, account.username, async () => {
+          try { await provider.deleteUser(account.username); }
+          catch (error) { if (!(error instanceof ProviderError && error.code === "missing")) throw error; }
+        });
+        await db.$transaction([
+          db.sshAccount.delete({ where: { id } }),
+          db.auditLog.create({ data: entry("account.deleted", actor, account.username) }),
+        ]);
+      });
+    },
+  };
+}

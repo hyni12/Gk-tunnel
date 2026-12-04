@@ -2,7 +2,7 @@
 
 Private, browser-based VPN management command center for a single administrator.
 
-**Status: Phase 1 (foundation and dashboard).** SSH account management, bandwidth accounting, notifications, server monitoring and CloudFront integration are **not** implemented. The dashboard shows "Not available" wherever there is no data source.
+**Status: Phase 2 (SSH account management, simulation only).** Accounts are managed through a mock provider: **nothing is created or changed on any server.** Bandwidth accounting and enforcement, live SSH integration, notifications, server monitoring, CloudFront and configuration export are **not** implemented. The dashboard shows "Not available" wherever there is no data source.
 
 ## Requirements
 
@@ -34,6 +34,7 @@ npm run dev             # http://localhost:3000
 | `COOKIE_SECURE` | no | Defaults to on in production. `false` only for plain-http localhost access |
 | `TRUST_PROXY` | no | `true` only behind the provided Nginx config (reads `X-Real-IP`) |
 | `PORT` | no | Port for `npm start` (set in the shell; the systemd unit uses 3000) |
+| `SSH_PROVIDER` | no | `mock` (default). Any other value disables account changes; no live provider exists yet |
 | `BACKUP_DIR` | no | Backup folder, default `./backups` |
 
 ## Database
@@ -47,6 +48,8 @@ SQLite, schema in `prisma/schema.prisma`.
 | `LoginAttempt` | Rate-limit counters |
 | `AppSetting` | Key/value application settings |
 | `AuditLog` | Activity records |
+| `SshAccount` | SSH account records: expiry, suspension, allowance, connection limit, notes. No passwords |
+| `MockSshUser` | The mock provider's pretend server, with scrypt password hashes |
 | `_migrations` | Applied migrations |
 
 `npm run db:migrate` applies `prisma/migrations/*/migration.sql` once each. It is a small runner in `scripts/migrate.mjs`; **use it instead of `prisma migrate deploy`**, which keeps a separate history. To change the schema, edit `schema.prisma`, add a new numbered folder with the SQL (never edit an applied file), then run `npx prisma generate` and `npm run db:migrate`.
@@ -65,8 +68,33 @@ There is no registration page and no default password.
 | `npm run dev` | Development server on 127.0.0.1 |
 | `npm run build` / `npm start` | Production build / run |
 | `npm run typecheck` / `npm run lint` | Checks |
+| `npm test` | Unit, migration and end-to-end tests |
 | `npm run test:e2e` | End-to-end tests (after `build`; needs Playwright with Chromium: `npm i --no-save playwright && npx playwright install chromium`) |
 | `npm run db:backup` | Online database backup |
+
+## SSH accounts
+
+- Status is derived: **suspended** (set by you) takes priority, then **expired**, otherwise **active**.
+- An expiry date is valid through the end of that day, UTC. It can only be moved later.
+- Usernames: 3-32 lowercase letters, numbers, `_` or `-`, starting with a letter; system names are reserved.
+- Passwords: 10-128 printable ASCII characters. They are passed to the provider and not kept in readable form.
+- Allowance and connection limit are recorded only. Nothing measures or enforces them yet.
+
+| Method and path | Action |
+|---|---|
+| `GET /api/accounts?q=&status=` | List, search, filter |
+| `POST /api/accounts` | Create |
+| `GET /api/accounts/:id` | Details |
+| `PUT /api/accounts/:id` | Change allowance, connection limit, notes |
+| `DELETE /api/accounts/:id` | Delete (body must repeat the username) |
+| `POST /api/accounts/:id/suspend`, `/reactivate` | Suspend, reactivate |
+| `PUT /api/accounts/:id/password`, `/expiry` | Reset password, extend expiry |
+
+All require the administrator session; writes also require a matching `Origin`.
+
+### Before a live provider can exist
+
+Implement `SshAccountProvider` (`src/lib/server/ssh/provider.ts`) as a client of a small root-owned helper reached over a local socket. The web service keeps `NoNewPrivileges` and never gets sudo. The helper must accept only these fixed operations, re-validate input, avoid a shell, take passwords on stdin, and touch only users in a dedicated group that it created. Also needed: VPS inspection, a disposable test server, enforcement of the connection limit (for example PAM limits), ending open sessions on suspend/delete, a restricted login shell, and reconciliation between database and server. Records created in mock mode must be deleted or deliberately re-provisioned when switching.
 
 ## Security
 

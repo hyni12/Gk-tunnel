@@ -3,7 +3,9 @@ import { db } from "./db";
 export type AuditAction =
   | "auth.login" | "auth.login_failed" | "auth.rate_limited" | "auth.logout"
   | "settings.password_changed" | "settings.profile_updated" | "settings.theme_changed"
-  | "admin.created" | "admin.password_reset";
+  | "admin.created" | "admin.password_reset"
+  | "account.created" | "account.suspended" | "account.reactivated" | "account.deleted"
+  | "account.password_reset" | "account.expiry_extended" | "account.limits_updated" | "account.operation_failed";
 
 export const AUDIT_LABELS: Record<AuditAction, string> = {
   "auth.login": "Signed in",
@@ -15,6 +17,14 @@ export const AUDIT_LABELS: Record<AuditAction, string> = {
   "settings.theme_changed": "Theme preference changed",
   "admin.created": "Administrator created",
   "admin.password_reset": "Password reset from server console",
+  "account.created": "SSH account created",
+  "account.suspended": "SSH account suspended",
+  "account.reactivated": "SSH account reactivated",
+  "account.deleted": "SSH account deleted",
+  "account.password_reset": "SSH account password reset",
+  "account.expiry_extended": "SSH account expiry extended",
+  "account.limits_updated": "SSH account settings updated",
+  "account.operation_failed": "SSH account operation failed",
 };
 
 /** Never pass passwords, tokens or other secrets as detail. */

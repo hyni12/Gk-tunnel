@@ -46,6 +46,7 @@ const call = (path, { method = "POST", body = {}, cookie, origin = BASE, ip = "1
 const login = (password, opts = {}) => call("/api/auth/login", { body: { username: "tester", password }, ...opts });
 const get = (path, cookie) => fetch(BASE + path, { redirect: "manual", headers: cookie ? { Cookie: cookie } : {} });
 const ROUTES = ["/", "/accounts", "/bandwidth", "/notifications", "/monitoring", "/cloudfront", "/settings"];
+const ACCOUNT_ROUTES = ["/accounts/new", "/accounts/1"];
 
 node(["scripts/migrate.mjs"]);
 let server = await startServer(PORT, baseEnv);
@@ -55,7 +56,7 @@ async function newPage(options = {}) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, ...options });
   const page = await context.newPage();
   page.on("pageerror", (e) => problems.push(e.message));
-  page.on("console", (m) => { if (m.type() === "error" && !/status of (400|401|429)/.test(m.text())) problems.push(m.text()); });
+  page.on("console", (m) => { if (m.type() === "error" && !/status of (400|401|409|429)/.test(m.text())) problems.push(m.text()); });
   return page;
 }
 async function signIn(page, password = PASSWORD) {
@@ -71,6 +72,159 @@ async function pickTheme(page, name) {
   const saved = page.waitForResponse((r) => r.url().endsWith("/api/settings/theme") && r.ok());
   await page.getByRole("button", { name: `${name} theme` }).first().click();
   await saved;
+}
+
+const query = (sql, ...args) => { const d = new Database(dbFile, { readonly: true }); const r = d.prepare(sql).all(...args); d.close(); return r; };
+const dayFromNow = (days) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+const ACCOUNT_PASSWORD = "Sim-account-pass-1";
+const RESET_PASSWORD = "Sim-account-pass-2";
+let keptId;
+
+async function accountTests(page) {
+  const cookie = (await page.context().cookies()).map((c) => `${c.name}=${c.value}`).join("; ");
+  const api = (method, path, body, opts = {}) => method === "GET"
+    ? get(path, opts.cookie ?? cookie)
+    : call(path, { method, body, cookie, ...opts });
+  const valid = (over = {}) => ({ username: "alice", password: ACCOUNT_PASSWORD, expiryDate: dayFromNow(30), bandwidthLimitGb: 50, maxConnections: 2, description: "first", ...over });
+  const record = (name) => query("SELECT * FROM SshAccount WHERE username = ?", name)[0];
+  const server_ = (name) => query("SELECT * FROM MockSshUser WHERE username = ?", name)[0];
+  const audits = (action) => query("SELECT detail FROM AuditLog WHERE action = ?", action).map((r) => r.detail);
+  const visible = (name) => page.getByRole("button", { name, exact: true }).filter({ visible: true });
+
+  await test("accounts: every endpoint requires authentication and a matching origin", async () => {
+    const endpoints = [["POST", "", valid()], ["PUT", "/1", {}], ["DELETE", "/1", {}], ["POST", "/1/suspend", {}], ["POST", "/1/reactivate", {}], ["PUT", "/1/password", {}], ["PUT", "/1/expiry", {}]];
+    for (const [method, path, body] of endpoints) {
+      for (const c of [null, "gk_session=forged"]) assert.equal((await call(`/api/accounts${path}`, { method, body, cookie: c })).status, 401, path);
+      assert.equal((await api(method, `/api/accounts${path}`, body, { origin: "https://evil.example" })).status, 403, path);
+    }
+    for (const path of ["/api/accounts", "/api/accounts/1"]) assert.equal((await get(path)).status, 401);
+    assert.equal(query("SELECT * FROM SshAccount").length, 0);
+  });
+  await test("accounts: create through the form", async () => {
+    await page.goto(`${BASE}/accounts`); await page.getByText("No SSH accounts yet.").waitFor();
+    await page.getByRole("link", { name: "New account" }).click();
+    await page.waitForURL(`${BASE}/accounts/new`);
+    await page.getByLabel("Username", { exact: true }).fill("alice");
+    await page.getByLabel("Password", { exact: true }).fill(ACCOUNT_PASSWORD);
+    await page.getByLabel("Expiry date").fill(dayFromNow(30));
+    await page.getByLabel("Bandwidth allowance (GB)").fill("50");
+    await page.getByLabel("Maximum simultaneous connections").fill("2");
+    await page.getByRole("button", { name: "Create account" }).click();
+    await page.waitForURL(`${BASE}/accounts`);
+    await page.getByRole("link", { name: "alice", exact: true }).filter({ visible: true }).waitFor();
+    assert.equal(record("alice").bandwidthLimitMb, 51200);
+    assert.ok(server_("alice").passwordHash.startsWith("scrypt$"));
+    assert.deepEqual(audits("account.created"), ["alice"]);
+  });
+  await test("accounts: duplicates are rejected, including parallel requests", async () => {
+    const r = await api("POST", "/api/accounts", valid());
+    assert.equal(r.status, 409); assert.match((await r.json()).error, /already exists/);
+    const statuses = (await Promise.all([1, 2, 3].map(() => api("POST", "/api/accounts", valid({ username: "bob_1", bandwidthLimitGb: null }))))).map((x) => x.status).sort();
+    assert.deepEqual(statuses, [201, 409, 409]);
+  });
+  await test("accounts: invalid input is rejected and nothing is written", async () => {
+    const bad = [{ username: "root" }, { username: "Alice2" }, { username: "1abc" }, { username: "ab" }, { username: "a;rm -rf /" }, { username: "systemd-x" },
+      { password: "short" }, { password: "line\nroot:owned-password" }, { username: "samesamesame", password: "samesamesame" },
+      { expiryDate: "2020-01-01" }, { expiryDate: "2027-02-30" }, { expiryDate: "9999-01-01" },
+      { bandwidthLimitGb: -1 }, { bandwidthLimitGb: "50" }, { maxConnections: 0 }, { maxConnections: 1.5 }, { maxConnections: 101 },
+      { description: "x".repeat(501) }, { suspended: false }];
+    const before = query("SELECT * FROM MockSshUser").length;
+    for (const over of bad) assert.equal((await api("POST", "/api/accounts", valid({ username: "carol", ...over }))).status, 400, JSON.stringify(over).slice(0, 60));
+    assert.equal(query("SELECT * FROM MockSshUser").length, before);
+    for (const id of ["999", "abc", "-1"]) assert.equal((await api("POST", `/api/accounts/${id}/suspend`, {})).status, 404, id);
+  });
+  await test("accounts: API responses and audit log contain no passwords or hashes", async () => {
+    const id = record("alice").id;
+    for (const path of ["/api/accounts", `/api/accounts/${id}`]) {
+      const text = await (await api("GET", path)).text();
+      assert.doesNotMatch(text, /password"|passwordHash|scrypt\$|Sim-account/);
+      assert.match(text, /"bandwidthUsedBytes":null/); assert.match(text, /"currentConnections":null/);
+    }
+    assert.doesNotMatch(JSON.stringify(query("SELECT * FROM AuditLog")), /Sim-account|scrypt\$/);
+  });
+  await test("accounts: details show unavailable usage and connections", async () => {
+    keptId = record("alice").id;
+    await page.goto(`${BASE}/accounts/${keptId}`);
+    for (const label of ["Current usage", "Current connections"]) {
+      assert.match(await page.locator("dl > div", { hasText: label }).innerText(), /Not available/);
+    }
+    await page.getByText("Simulation mode.").waitFor();
+  });
+  await test("accounts: suspend and reactivate", async () => {
+    await page.goto(`${BASE}/accounts`);
+    await visible("Suspend alice").click(); await visible("Reactivate alice").waitFor();
+    assert.equal(record("alice").suspended, 1); assert.equal(server_("alice").locked, 1);
+    assert.equal((await api("POST", `/api/accounts/${keptId}/suspend`, {})).status, 409);
+    await visible("Reactivate alice").click(); await visible("Suspend alice").waitFor();
+    assert.equal(record("alice").suspended, 0); assert.equal(server_("alice").locked, 0);
+    assert.deepEqual(audits("account.suspended"), ["alice"]); assert.deepEqual(audits("account.reactivated"), ["alice"]);
+  });
+  await test("accounts: password reset changes the stored hash", async () => {
+    const before = server_("alice").passwordHash;
+    await page.goto(`${BASE}/accounts/${keptId}`);
+    await page.getByLabel("New password").fill(RESET_PASSWORD);
+    await page.getByRole("button", { name: "Reset password" }).click();
+    await page.getByText("Password reset. Copy it").waitFor();
+    assert.notEqual(server_("alice").passwordHash, before);
+    assert.deepEqual(audits("account.password_reset"), ["alice"]);
+  });
+  await test("accounts: expiry can only be extended", async () => {
+    for (const expiryDate of [dayFromNow(30), dayFromNow(5)]) assert.equal((await api("PUT", `/api/accounts/${keptId}/expiry`, { expiryDate })).status, 400);
+    await page.getByLabel("New expiry date").fill(dayFromNow(90));
+    await page.getByRole("button", { name: "Extend expiry" }).click();
+    await page.getByText("Expiry extended.").waitFor();
+    for (const row of [record("alice"), server_("alice")]) assert.ok(row.expiresAt.startsWith(dayFromNow(90)));
+    assert.deepEqual(audits("account.expiry_extended"), ["alice"]);
+  });
+  await test("accounts: allowance, connection limit and notes can be changed", async () => {
+    await page.getByLabel("Unlimited").check();
+    await page.getByLabel("Maximum simultaneous connections").fill("7");
+    await page.getByLabel("Notes (optional)").fill("updated note");
+    await page.getByRole("button", { name: "Save settings" }).click();
+    await page.getByText("Settings saved.").waitFor();
+    assert.equal(record("alice").bandwidthLimitMb, null); assert.equal(record("alice").description, "updated note");
+    assert.equal(server_("alice").maxConnections, 7); assert.deepEqual(audits("account.limits_updated"), ["alice"]);
+  });
+  await test("accounts: search and status filters, including an expired account", async () => {
+    for (const username of ["dave", "erin"]) assert.equal((await api("POST", "/api/accounts", valid({ username }))).status, 201);
+    const d = new Database(dbFile); d.prepare("UPDATE SshAccount SET expiresAt = ? WHERE username = 'dave'").run("2020-01-01T23:59:59.999+00:00"); d.close();
+    await api("POST", `/api/accounts/${record("erin").id}/suspend`, {});
+    const names = async (qs) => (await (await api("GET", `/api/accounts${qs}`)).json()).accounts.map((a) => a.username);
+    assert.deepEqual(await names(""), ["alice", "bob_1", "dave", "erin"]);
+    assert.deepEqual(await names("?status=active"), ["alice", "bob_1"]);
+    assert.deepEqual(await names("?status=expired"), ["dave"]);
+    assert.deepEqual(await names("?status=suspended"), ["erin"]);
+    assert.deepEqual(await names("?q=LIC"), ["alice"]);
+    assert.deepEqual(await names("?q=_"), ["bob_1"]);
+    assert.deepEqual(await names("?q=%25"), []);
+    assert.equal((await api("GET", "/api/accounts?status=bogus")).status, 400);
+    await page.goto(`${BASE}/accounts`);
+    await page.getByRole("searchbox").fill("dav"); await page.getByRole("button", { name: "Search" }).click();
+    await page.waitForURL(/q=dav/);
+    await page.getByRole("link", { name: "dave", exact: true }).filter({ visible: true }).waitFor();
+    assert.equal(await page.getByRole("link", { name: "alice", exact: true }).count(), 0);
+    await page.getByRole("navigation", { name: "Filter by status" }).getByRole("link", { name: "active" }).click();
+    await page.getByText("No accounts match.").waitFor();
+  });
+  await test("accounts: deletion needs the exact username and removes both records", async () => {
+    const id = record("erin").id;
+    assert.equal((await api("DELETE", `/api/accounts/${id}`, { confirmUsername: "alice" })).status, 400);
+    assert.equal((await api("DELETE", `/api/accounts/${id}`, {})).status, 400);
+    assert.ok(record("erin"));
+    await page.goto(`${BASE}/accounts/${id}`);
+    await visible("Delete erin").click();
+    const confirm = page.getByRole("button", { name: "Delete account" });
+    assert.equal(await confirm.isDisabled(), true);
+    await page.getByLabel(/to confirm/).filter({ visible: true }).fill("erin");
+    await confirm.click(); await page.waitForURL(`${BASE}/accounts`);
+    assert.equal(record("erin"), undefined); assert.equal(server_("erin"), undefined);
+    assert.deepEqual(audits("account.deleted"), ["erin"]);
+  });
+  await test("accounts: a failed server step changes nothing and is audited", async () => {
+    const d = new Database(dbFile); d.prepare("DELETE FROM MockSshUser WHERE username = 'bob_1'").run(); d.close();
+    assert.equal((await api("POST", `/api/accounts/${record("bob_1").id}/suspend`, {})).status, 409);
+    assert.equal(record("bob_1").suspended, 0); assert.deepEqual(audits("account.operation_failed"), ["bob_1"]);
+  });
 }
 
 try {
@@ -90,16 +244,16 @@ try {
     d.close();
   });
   await test("every dashboard route redirects when signed out, including with a forged cookie", async () => {
-    for (const route of ROUTES) for (const cookie of [undefined, "gk_session=forged"]) {
+    for (const route of [...ROUTES, ...ACCOUNT_ROUTES]) for (const cookie of [undefined, "gk_session=forged"]) {
       const r = await get(route, cookie);
       assert.ok([303, 307].includes(r.status), `${route} ${r.status}`);
       assert.match(r.headers.get("location"), /\/login$/);
     }
   });
   await test("forged cookie with RSC and prefetch headers leaks no dashboard content", async () => {
-    for (const route of ROUTES) {
+    for (const route of [...ROUTES, ...ACCOUNT_ROUTES]) {
       const r = await fetch(BASE + route, { redirect: "manual", headers: { Cookie: "gk_session=forged", RSC: "1", "Next-Router-Prefetch": "1" } });
-      assert.doesNotMatch(await r.text(), /Recent activity|Administrator profile|planned for a future/, route);
+      assert.doesNotMatch(await r.text(), /Recent activity|Administrator profile|planned for a future|Simulation mode/, route);
     }
   });
   await test("protected APIs reject unauthenticated requests", async () => {
@@ -151,14 +305,17 @@ try {
 
   const page = await newPage({ colorScheme: "light" });
   await test("browser sign-in works", () => signIn(page));
-  await test("overview shows 10 cards, all 'Not available', with no invented numbers", async () => {
+  await test("overview: record counts are real zeros; unmeasured statistics stay 'Not available'", async () => {
     const cards = page.getByTestId("stat-card");
     assert.equal(await cards.count(), 10);
-    for (const text of await cards.allInnerTexts()) { assert.match(text, /Not available/); assert.doesNotMatch(text, /\d/); }
-    await page.getByText("Recent activity").waitFor(); await page.getByText("System notifications").waitFor();
+    const texts = await cards.allInnerTexts();
+    const counted = texts.filter((t) => /Total SSH accounts|Active accounts|Expired or suspended/.test(t));
+    assert.equal(counted.length, 3);
+    for (const t of counted) { assert.match(t, /\n0\n/); assert.doesNotMatch(t, /Not available/); }
+    for (const t of texts.filter((t) => !counted.includes(t))) { assert.match(t, /Not available/); assert.doesNotMatch(t, /\d/); }
   });
   await test("future modules show a planned placeholder with no controls", async () => {
-    for (const route of ROUTES.slice(1, 6)) {
+    for (const route of ROUTES.slice(2, 6)) {
       await page.goto(BASE + route);
       await page.getByText("planned for a future development phase").waitFor();
       assert.equal(await page.locator("main button, main input, main form").count(), 0, route);
@@ -206,6 +363,7 @@ try {
     assert.equal((await login(PASSWORD, { ip: "10.0.0.7" })).status, 401);
     assert.equal((await login(NEW_PASSWORD, { ip: "10.0.0.7" })).status, 200);
   });
+  await accountTests(page);
   await test("logout ends the session and the old cookie cannot be replayed", async () => {
     const [c] = await page.context().cookies();
     await page.getByRole("button", { name: "Sign out" }).click();
@@ -234,6 +392,13 @@ try {
       if (shots) await p.screenshot({ path: join(shots, `menu-${width}.png`) });
         await p.locator("dialog").getByRole("link", { name: /Bandwidth/ }).click();
         await p.waitForURL(`${BASE}/bandwidth`); await p.locator("dialog").waitFor({ state: "hidden" });
+      }
+      for (const route of ["/accounts/new", `/accounts/${keptId}`]) {
+        await p.goto(BASE + route); await p.locator("h1").waitFor(); await noOverflow(route);
+      }
+      if (shots) for (const [route, name] of [["/accounts", "accounts"], [`/accounts/${keptId}`, "detail"], ["/accounts/new", "new"]]) {
+        await p.goto(BASE + route); await p.locator("h1").waitFor(); await p.waitForTimeout(400);
+        await p.screenshot({ path: join(shots, `${name}-${width}.png`) });
       }
       if (shots && width === 1440) { await p.goto(BASE); await pickTheme(p, "Light"); await p.screenshot({ path: join(shots, "overview-light.png") }); }
       await p.context().close();

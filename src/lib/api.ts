@@ -1,5 +1,5 @@
 /** Same-origin JSON call used by the browser. */
-export async function api(path: string, method: "POST" | "PUT", body: object): Promise<{ ok: true } | { ok: false; error: string; status: number }> {
+export async function api(path: string, method: "POST" | "PUT" | "DELETE", body: object): Promise<{ ok: true } | { ok: false; error: string; status: number }> {
   try {
     const response = await fetch(path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     if (response.ok) return { ok: true };

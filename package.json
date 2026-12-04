@@ -1,6 +1,6 @@
 {
   "name": "gk-tunnel",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "engines": {
     "node": ">=20.19"
@@ -16,7 +16,9 @@
     "admin:init": "tsx --env-file=.env scripts/admin.ts init",
     "admin:reset-password": "tsx --env-file=.env scripts/admin.ts reset",
     "test:e2e": "node tests/e2e.mjs",
-    "postinstall": "prisma generate"
+    "postinstall": "prisma generate",
+    "test:unit": "node --import tsx --test tests/provider.test.ts tests/migration.test.ts",
+    "test": "npm run test:unit && npm run test:e2e"
   },
   "dependencies": {
     "@prisma/adapter-better-sqlite3": "^7.10.1",
@@ -38,6 +40,7 @@
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.5",
+    "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^22.20.7",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",

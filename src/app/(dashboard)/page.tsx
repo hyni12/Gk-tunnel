@@ -3,6 +3,7 @@ import { LocalTime } from "@/components/local-time";
 import { PageHeader } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { accountService } from "@/lib/server/accounts";
 import { AUDIT_LABELS, type AuditAction } from "@/lib/server/audit";
 import { db } from "@/lib/server/db";
 import { requireAdmin } from "@/lib/server/session";
@@ -13,7 +14,7 @@ const GROUPS = [
   { title: "Accounts", cards: [
     { label: "Total SSH accounts", icon: Users, note: "Needs the SSH Accounts module" },
     { label: "Active accounts", icon: UserCheck, note: "Needs the SSH Accounts module" },
-    { label: "Currently connected users", icon: Wifi, note: "Needs the SSH Accounts module" },
+    { label: "Currently connected users", icon: Wifi, note: "Needs live server integration" },
     { label: "Expired or suspended accounts", icon: UserX, note: "Needs the SSH Accounts module" },
   ] },
   { title: "Traffic", cards: [
@@ -30,6 +31,11 @@ const GROUPS = [
 
 export default async function OverviewPage() {
   await requireAdmin();
+  const counts = await accountService().counts();
+  // Only figures backed by real records get a value; everything else stays unavailable.
+  const known: Record<string, number> = {
+    "Total SSH accounts": counts.total, "Active accounts": counts.active, "Expired or suspended accounts": counts.inactive,
+  };
   const activity = await db.auditLog.findMany({ orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 8 });
 
   return (
@@ -39,7 +45,9 @@ export default async function OverviewPage() {
         <section key={group.title} className="mb-6">
           <h2 className="mb-3 font-mono text-xs uppercase tracking-wider text-muted-foreground">{group.title}</h2>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            {group.cards.map((card) => <StatCard key={card.label} {...card} value={null} />)}
+            {group.cards.map((card) => card.label in known
+              ? <StatCard key={card.label} {...card} value={String(known[card.label])} note="Dashboard records (simulation mode)" />
+              : <StatCard key={card.label} {...card} value={null} />)}
           </div>
         </section>
       ))}
@@ -58,6 +66,7 @@ export default async function OverviewPage() {
                     <tr key={entry.id}>
                       <td className="px-5 py-3">
                         {AUDIT_LABELS[entry.action as AuditAction] ?? entry.action}
+                        {entry.action.startsWith("account.") && entry.detail && <span className="block font-mono text-xs text-muted-foreground">{entry.detail}</span>}
                         {entry.ipAddress && entry.ipAddress !== "direct" && <span className="block font-mono text-xs text-muted-foreground">{entry.ipAddress}</span>}
                       </td>
                       <td className="px-5 py-3 text-right text-xs text-muted-foreground"><LocalTime iso={entry.createdAt.toISOString()} /></td>

@@ -55,3 +55,30 @@ model AuditLog {
 
   @@index([createdAt])
 }
+
+/// Desired state of an SSH account. Passwords are never stored here.
+model SshAccount {
+  id                Int      @id @default(autoincrement())
+  username          String   @unique
+  description       String   @default("")
+  suspended         Boolean  @default(false)
+  /// End of the last valid day (UTC). "Expired" is derived from this.
+  expiresAt         DateTime
+  /// null = unlimited. Configured allowance only; usage is not measured yet.
+  bandwidthLimitMb  Int?
+  maxConnections    Int
+  passwordChangedAt DateTime @default(now())
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@index([expiresAt])
+}
+
+/// The mock provider's pretend server. Unused by a real provider.
+model MockSshUser {
+  username       String   @id
+  passwordHash   String
+  locked         Boolean  @default(false)
+  expiresAt      DateTime
+  maxConnections Int
+}
