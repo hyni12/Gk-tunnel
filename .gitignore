@@ -1,0 +1,19 @@
+node_modules/
+.next/
+next-env.d.ts
+*.tsbuildinfo
+
+# secrets and data: never commit
+.env
+.env.*
+!deploy/production.env.example
+!.env.example
+data/
+backups/
+*.db
+*.db-*
+*.sqlite*
+*.pem
+*.key
+*.log
+src/generated/

@@ -1,0 +1,52 @@
+{
+  "name": "gk-tunnel",
+  "version": "0.1.0",
+  "private": true,
+  "engines": {
+    "node": ">=20.19"
+  },
+  "scripts": {
+    "dev": "next dev -H 127.0.0.1",
+    "build": "prisma generate && next build",
+    "start": "next start -H 127.0.0.1 -p ${PORT:-3000}",
+    "typecheck": "next typegen && tsc --noEmit",
+    "lint": "eslint .",
+    "db:migrate": "node --env-file=.env scripts/migrate.mjs",
+    "db:backup": "node --env-file=.env scripts/backup.mjs",
+    "admin:init": "tsx --env-file=.env scripts/admin.ts init",
+    "admin:reset-password": "tsx --env-file=.env scripts/admin.ts reset",
+    "test:e2e": "node tests/e2e.mjs",
+    "postinstall": "prisma generate"
+  },
+  "dependencies": {
+    "@prisma/adapter-better-sqlite3": "^7.10.1",
+    "@prisma/client": "^7.10.1",
+    "@radix-ui/react-slot": "^1.5.0",
+    "better-sqlite3": "12.11.1",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "geist": "^1.9.2",
+    "lucide-react": "^1.87.0",
+    "next": "^16.5.0",
+    "next-themes": "^0.4.6",
+    "prisma": "^7.10.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwind-merge": "^3.7.3",
+    "tsx": "^4.23.15",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/node": "^22.20.7",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "eslint": "^9.39.5",
+    "eslint-config-next": "^16.5.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.9.3"
+  },
+  "overrides": {
+    "effect": "^3.22.1"
+  }
+}

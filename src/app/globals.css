@@ -1,0 +1,38 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --background: #f4f6f8; --foreground: #0f1720; --card: #ffffff; --muted: #eaeef2;
+  --muted-foreground: #526070; --border: #dce2e8; --primary: #0f766e; --primary-foreground: #ffffff;
+  --destructive: #b42318; --success: #067647; --ring: #0d9488;
+  color-scheme: light;
+}
+.dark {
+  --background: #0a0e13; --foreground: #e6edf3; --card: #11171f; --muted: #1a222c;
+  --muted-foreground: #8e9bab; --border: #222c38; --primary: #2dd4bf; --primary-foreground: #04201d;
+  --destructive: #f97066; --success: #47cd89; --ring: #2dd4bf;
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-background: var(--background); --color-foreground: var(--foreground); --color-card: var(--card);
+  --color-muted: var(--muted); --color-muted-foreground: var(--muted-foreground); --color-border: var(--border);
+  --color-primary: var(--primary); --color-primary-foreground: var(--primary-foreground);
+  --color-destructive: var(--destructive); --color-success: var(--success); --color-ring: var(--ring);
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
+}
+
+@layer base {
+  * { border-color: var(--border); }
+  body { background: var(--background); color: var(--foreground); }
+  :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+
+@keyframes rise { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.animate-rise { animation: rise 220ms ease-out; }

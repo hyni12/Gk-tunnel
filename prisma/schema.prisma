@@ -1,0 +1,57 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+/// Exactly one row (id = 1, enforced by a CHECK constraint in the migration).
+model Administrator {
+  id                Int       @id @default(1)
+  username          String    @unique
+  displayName       String
+  passwordHash      String
+  themePreference   String    @default("system")
+  passwordChangedAt DateTime  @default(now())
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  sessions          Session[]
+}
+
+model Session {
+  /// SHA-256 of the cookie token. The raw token is never stored.
+  tokenHash  String        @id
+  adminId    Int
+  admin      Administrator @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  createdAt  DateTime      @default(now())
+  lastSeenAt DateTime      @default(now())
+  expiresAt  DateTime
+
+  @@index([expiresAt])
+}
+
+model LoginAttempt {
+  id        Int      @id @default(autoincrement())
+  key       String
+  createdAt DateTime @default(now())
+
+  @@index([key, createdAt])
+}
+
+model AppSetting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
+}
+
+model AuditLog {
+  id        Int      @id @default(autoincrement())
+  action    String
+  detail    String?
+  ipAddress String?
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+}
