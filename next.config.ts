@@ -2,6 +2,8 @@ import type { NextConfig } from "next";
 
 const config: NextConfig = {
   poweredByHeader: false,
+  // No images are optimised, so the native image library is never loaded.
+  images: { unoptimized: true },
   turbopack: { root: __dirname },
   async headers() {
     return [

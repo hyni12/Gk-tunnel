@@ -1,0 +1,16 @@
+[Unit]
+Description=GK Tunnel database backup
+
+[Service]
+Type=oneshot
+User=gktunnel
+Group=gktunnel
+WorkingDirectory=/opt/gk-tunnel
+EnvironmentFile=/etc/gk-tunnel/gk-tunnel.env
+ExecStart=/usr/bin/node scripts/backup.mjs
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/gk-tunnel

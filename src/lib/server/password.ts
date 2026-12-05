@@ -6,7 +6,18 @@ const R = 8;
 const P = 2;
 const KEY_LENGTH = 64;
 
+// Each derivation needs about 64 MB. Running them one at a time keeps a burst of
+// sign-in requests from exhausting a small server.
+const globalQueue = globalThis as unknown as { scryptQueue?: Promise<unknown> };
+
 function derive(password: string, salt: Buffer, options: ScryptOptions): Promise<Buffer> {
+  const task = () => runScrypt(password, salt, options);
+  const result = (globalQueue.scryptQueue ?? Promise.resolve()).then(task, task);
+  globalQueue.scryptQueue = result.catch(() => undefined);
+  return result;
+}
+
+function runScrypt(password: string, salt: Buffer, options: ScryptOptions): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     scrypt(password.normalize("NFKC"), salt, KEY_LENGTH, { ...options, maxmem: 128 * 1024 * 1024 },
       (error, key) => (error ? reject(error) : resolve(key)));

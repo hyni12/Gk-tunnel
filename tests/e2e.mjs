@@ -279,6 +279,8 @@ try {
     assert.equal(statuses.filter((s) => s === 401).length, 5, statuses.join());
     assert.equal(statuses.filter((s) => s === 429).length, 7, statuses.join());
     assert.equal((await login(PASSWORD, { ip: "10.9.9.9" })).status, 429);
+    const d = new Database(dbFile, { readonly: true });
+    assert.equal(d.prepare("SELECT COUNT(*) n FROM AuditLog WHERE action = 'auth.rate_limited'").get().n <= 2, true); d.close();
     assert.equal((await login(PASSWORD, { ip: "10.0.0.3" })).status, 200);
   });
   await test("session cookie is HttpOnly and SameSite=Strict; only a hash is stored", async () => {
@@ -409,6 +411,10 @@ try {
     node(["scripts/backup.mjs"]);
     const [file] = readdirSync(join(dir, "backups"));
     assert.equal(statSync(join(dir, "backups", file)).mode & 0o777, 0o600);
+    for (let i = 0; i < 3; i++) node(["scripts/backup.mjs"], undefined, { ...baseEnv, BACKUP_KEEP: "2" });
+    const kept = readdirSync(join(dir, "backups"));
+    assert.equal(kept.length, 2, kept.join());
+    assert.ok(kept.every((f) => f.endsWith(".db")), kept.join());
   });
   await test("console password reset signs out sessions and clears lockouts", () => {
     admin("reset", `${PASSWORD}\n${PASSWORD}\n`);

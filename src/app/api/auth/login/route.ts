@@ -1,4 +1,5 @@
-import { audit } from "@/lib/server/audit";
+import { audit, auditOnce } from "@/lib/server/audit";
+import { RATE_WINDOW_MS } from "@/lib/server/config";
 import { db } from "@/lib/server/db";
 import { clientIp, fail, json, readBody } from "@/lib/server/http";
 import { hashPassword, verifyPassword } from "@/lib/server/password";
@@ -15,7 +16,7 @@ export async function POST(request: Request) {
   const ip = clientIp(request);
 
   if (!(await takeAttempt("login", ip))) {
-    await audit("auth.rate_limited", ip);
+    await auditOnce("auth.rate_limited", RATE_WINDOW_MS, ip);
     return fail(429, "Too many attempts. Try again in 15 minutes.");
   }
 

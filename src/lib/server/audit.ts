@@ -27,7 +27,18 @@ export const AUDIT_LABELS: Record<AuditAction, string> = {
   "account.operation_failed": "SSH account operation failed",
 };
 
+/** Oldest entries beyond this are dropped, so the log cannot fill the disk. */
+export const AUDIT_KEEP = 5000;
+
 /** Never pass passwords, tokens or other secrets as detail. */
 export async function audit(action: AuditAction, ipAddress?: string, detail?: string) {
-  await db.auditLog.create({ data: { action, ipAddress, detail } });
+  const { id } = await db.auditLog.create({ data: { action, ipAddress, detail } });
+  await db.auditLog.deleteMany({ where: { id: { lte: id - AUDIT_KEEP } } });
+}
+
+/** Records an event at most once per window and address, for events a stranger can repeat endlessly. */
+export async function auditOnce(action: AuditAction, windowMs: number, ipAddress: string) {
+  const since = new Date(Date.now() - windowMs);
+  if (await db.auditLog.findFirst({ where: { action, ipAddress, createdAt: { gte: since } }, select: { id: true } })) return;
+  await audit(action, ipAddress);
 }

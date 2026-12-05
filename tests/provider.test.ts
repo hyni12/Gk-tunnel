@@ -66,3 +66,15 @@ test("unexpected provider failure leaves the record unchanged and leaks no detai
     (e: unknown) => e instanceof AccountError && e.status === 502 && !e.message.includes("secret"));
   assert.equal((await db.sshAccount.findUniqueOrThrow({ where: { id: account.id } })).suspended, false);
 });
+
+test("audit log is capped and repeated events are recorded once per window", async () => {
+  const { db } = await load();
+  const { audit, auditOnce, AUDIT_KEEP } = await import("../src/lib/server/audit");
+  await db.auditLog.deleteMany();
+  await db.auditLog.create({ data: { id: 1, action: "auth.login" } });
+  await db.auditLog.create({ data: { id: AUDIT_KEEP + 5, action: "auth.login" } });
+  await audit("auth.logout");
+  assert.equal(await db.auditLog.findUnique({ where: { id: 1 } }), null);
+  for (let i = 0; i < 5; i++) await auditOnce("auth.rate_limited", 60_000, "192.0.2.1");
+  assert.equal(await db.auditLog.count({ where: { action: "auth.rate_limited" } }), 1);
+});
