@@ -1,4 +1,4 @@
-import { Activity, Bell, Cloud, Cpu, Database, Gauge, HardDrive, MemoryStick, UserCheck, Users, UserX, Wifi } from "lucide-react";
+import { Activity, Bell, Clock, Cloud, Cpu, Database, Gauge, HardDrive, MemoryStick, UserCheck, Users, UserX, Wifi } from "lucide-react";
 import { LocalTime } from "@/components/local-time";
 import { PageHeader } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
@@ -6,6 +6,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { accountService } from "@/lib/server/accounts";
 import { AUDIT_LABELS, type AuditAction } from "@/lib/server/audit";
 import { db } from "@/lib/server/db";
+import { formatBytes, formatUptime, readServerStats, readServiceStates } from "@/lib/server/monitor";
+import { getSshProvider } from "@/lib/server/ssh";
 import { requireAdmin } from "@/lib/server/session";
 
 export const metadata = { title: "Overview" };
@@ -24,6 +26,7 @@ const GROUPS = [
   ] },
   { title: "Server", cards: [
     { label: "Server CPU usage", icon: Cpu, note: "Needs the Server Monitoring module" },
+    { label: "Server uptime", icon: Clock, note: "Needs the Server Monitoring module" },
     { label: "RAM usage", icon: MemoryStick, note: "Needs the Server Monitoring module" },
     { label: "Disk usage", icon: HardDrive, note: "Needs the Server Monitoring module" },
   ] },
@@ -36,6 +39,18 @@ export default async function OverviewPage() {
   const known: Record<string, number> = {
     "Total SSH accounts": counts.total, "Active accounts": counts.active, "Expired or suspended accounts": counts.inactive,
   };
+  const stats = await readServerStats();
+  const services = await readServiceStates();
+  const pct = (used: number | null, total: number | null) => (used === null || !total ? null : `${Math.round((used / total) * 100)}%`);
+  let connected: number | null = null;
+  try { const p = getSshProvider(); if (p.live) connected = (await p.listSessions()).length; } catch {}
+  const measured: Record<string, { value: string | null; note: string }> = {
+    "Currently connected users": { value: connected === null ? null : String(connected), note: "Live SSH sessions counted on the server" },
+    "Server CPU usage": { value: stats.cpuPercent === null ? null : `${stats.cpuPercent}%`, note: stats.load1 === null ? "Measured now" : `Measured now. Load average ${stats.load1}` },
+    "Server uptime": { value: stats.uptimeSeconds === null ? null : formatUptime(stats.uptimeSeconds), note: "Time since the server last started" },
+    "RAM usage": { value: pct(stats.memUsedBytes, stats.memTotalBytes), note: stats.memUsedBytes === null || stats.memTotalBytes === null ? "" : `${formatBytes(stats.memUsedBytes)} of ${formatBytes(stats.memTotalBytes)}${stats.swapUsedBytes ? `, swap in use ${formatBytes(stats.swapUsedBytes)}` : ""}` },
+    "Disk usage": { value: pct(stats.diskUsedBytes, stats.diskTotalBytes), note: stats.diskUsedBytes === null || stats.diskTotalBytes === null ? "" : `${formatBytes(stats.diskUsedBytes)} of ${formatBytes(stats.diskTotalBytes)}` },
+  };
   const activity = await db.auditLog.findMany({ orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 8 });
 
   return (
@@ -47,10 +62,25 @@ export default async function OverviewPage() {
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             {group.cards.map((card) => card.label in known
               ? <StatCard key={card.label} {...card} value={String(known[card.label])} note="Counted from the dashboard database" />
-              : <StatCard key={card.label} {...card} value={null} />)}
+              : card.label in measured && measured[card.label].value !== null
+                ? <StatCard key={card.label} {...card} value={measured[card.label].value} note={measured[card.label].note} />
+                : <StatCard key={card.label} {...card} value={null} />)}
           </div>
         </section>
       ))}
+
+      <section className="mb-6">
+        <h2 className="mb-3 font-mono text-xs uppercase tracking-wider text-muted-foreground">Services</h2>
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+          {services.map((sv) => (
+            <Card key={sv.name} className="p-4" data-testid="service-card">
+              <h3 className="text-sm text-muted-foreground">{sv.label}</h3>
+              <p className={`mt-3 font-mono text-lg font-semibold ${sv.state === "active" ? "" : "text-destructive"}`}>{sv.state === "active" ? "Running" : sv.state === "unknown" ? "Unknown" : sv.state === "failed" ? "Failed" : "Stopped"}</p>
+              <p className="mt-2 font-mono text-xs text-muted-foreground">{sv.name}</p>
+            </Card>
+          ))}
+        </div>
+      </section>
 
       <div className="grid gap-3 lg:grid-cols-5">
         <Card className="min-w-0 lg:col-span-3">

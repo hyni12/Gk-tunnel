@@ -324,12 +324,16 @@ try {
   await test("browser sign-in works", () => signIn(page));
   await test("overview: record counts are real zeros; unmeasured statistics stay 'Not available'", async () => {
     const cards = page.getByTestId("stat-card");
-    assert.equal(await cards.count(), 10);
+    assert.equal(await cards.count(), 11);
     const texts = await cards.allInnerTexts();
     const counted = texts.filter((t) => /Total SSH accounts|Active accounts|Expired or suspended/.test(t));
     assert.equal(counted.length, 3);
     for (const t of counted) { assert.match(t, /\n0\n/); assert.doesNotMatch(t, /Not available/); }
-    for (const t of texts.filter((t) => !counted.includes(t))) { assert.match(t, /Not available/); assert.doesNotMatch(t, /\d/); }
+    // Bandwidth and CloudFront are not measured anywhere yet: they must stay unavailable, never a made-up number.
+    for (const t of texts.filter((t) => /Total bandwidth|Remaining bandwidth|CloudFront/.test(t))) { assert.match(t, /Not available/); assert.doesNotMatch(t, /\d/); }
+    // Live figures read from the machine must show a number and no 'Not available'.
+    for (const t of texts.filter((t) => /CPU usage|RAM usage|Disk usage|uptime|connected users/.test(t))) { assert.doesNotMatch(t, /Not available/); assert.match(t, /\d/); }
+    assert.equal(await page.getByTestId("service-card").count(), 5);
   });
   await test("future modules show a planned placeholder with no controls", async () => {
     for (const route of ROUTES.slice(2, 6)) {
