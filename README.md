@@ -2,7 +2,7 @@
 
 Private, browser-based VPN management command center for a single administrator.
 
-**Status: Phase 2 (SSH account management, simulation only).** Accounts are managed through a mock provider: **nothing is created or changed on any server.** Bandwidth accounting and enforcement, live SSH integration, notifications, server monitoring, CloudFront and configuration export are **not** implemented. The dashboard shows "Not available" wherever there is no data source.
+**Status: real SSH account management.** The dashboard manages real Linux accounts through a small root-owned helper (`helper/gk-helper.mjs`) and shows live connections, server CPU/RAM/disk/uptime and service status. Per-customer bandwidth accounting, CloudFront figures, notifications and configuration export are **not** implemented; the dashboard shows "Not available" for them. `gateway/gk-ws-gateway.mjs` is the NPV Tunnel gateway (HTTP 101, then a raw pipe to 127.0.0.1:2222).
 
 ## Requirements
 
@@ -35,7 +35,8 @@ npm run dev             # http://localhost:3000
 | `TRUST_PROXY` | no | `true` only behind the provided Nginx config (reads `X-Real-IP`) |
 | `PORT` | no | Port for `npm start` (set in the shell; the systemd unit uses 3000) |
 | `BACKUP_KEEP` | no | Number of backups to keep, default 14 |
-| `SSH_PROVIDER` | no | `mock` (default). Any other value disables account changes; no live provider exists yet |
+| `SSH_PROVIDER` | no | `helper` talks to the root helper. Anything else (including unset) disables account changes: pages load, every change is refused |
+| `GK_HELPER_SOCKET` | no | Helper socket, default `/run/gk-tunnel/helper.sock` |
 | `BACKUP_DIR` | no | Backup folder, default `./backups` |
 
 ## Database
@@ -50,7 +51,6 @@ SQLite, schema in `prisma/schema.prisma`.
 | `AppSetting` | Key/value application settings |
 | `AuditLog` | Activity records |
 | `SshAccount` | SSH account records: expiry, suspension, allowance, connection limit, notes. No passwords |
-| `MockSshUser` | The mock provider's pretend server, with scrypt password hashes |
 | `_migrations` | Applied migrations |
 
 `npm run db:migrate` applies `prisma/migrations/*/migration.sql` once each. It is a small runner in `scripts/migrate.mjs`; **use it instead of `prisma migrate deploy`**, which keeps a separate history. To change the schema, edit `schema.prisma`, add a new numbered folder with the SQL (never edit an applied file), then run `npx prisma generate` and `npm run db:migrate`.
@@ -93,9 +93,13 @@ There is no registration page and no default password.
 
 All require the administrator session; writes also require a matching `Origin`.
 
-### Before a live provider can exist
+### How real accounts work
 
-Implement `SshAccountProvider` (`src/lib/server/ssh/provider.ts`) as a client of a small root-owned helper reached over a local socket. The web service keeps `NoNewPrivileges` and never gets sudo. The helper must accept only these fixed operations, re-validate input, avoid a shell, take passwords on stdin, and touch only users in a dedicated group that it created. Also needed: VPS inspection, a disposable test server, enforcement of the connection limit (for example PAM limits), ending open sessions on suspend/delete, a restricted login shell, and reconciliation between database and server. Records created in mock mode must be deleted or deliberately re-provisioned when switching.
+`SshAccountProvider` (`src/lib/server/ssh/provider.ts`) is implemented by `HelperSshProvider`, a client of the root helper over a Unix socket (`/run/gk-tunnel/helper.sock`, root:gktunnel, mode 0660). The web service keeps `NoNewPrivileges` and never gets sudo. The helper accepts only fixed operations, re-validates every field, uses no shell, takes passwords on stdin, and touches only users in the group `gktunnel-users` (uid 1000 or higher). Every 5 seconds it closes open connections of locked or expired users and connections above a user's limit (newest first). Expiry and suspension are also enforced by Linux itself at login.
+
+The **Connections** page lists live SSH sessions and can disconnect a user. **Server Sync** compares dashboard records with the real accounts and offers explicit, per-account repairs. Bandwidth is not measured per customer.
+
+Going live on a server: see `docs/GO-LIVE-REAL-ACCOUNTS.md`.
 
 ## Security
 

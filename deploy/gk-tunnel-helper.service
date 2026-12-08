@@ -1,0 +1,33 @@
+[Unit]
+Description=GK Tunnel account helper (root, local socket only)
+Before=gk-tunnel.service
+After=network.target
+
+[Service]
+Type=simple
+# Installed root-owned and not writable by the dashboard user, so a compromised dashboard cannot rewrite the code that runs as root.
+ExecStart=/usr/bin/node /usr/local/lib/gk-helper/gk-helper.mjs
+Environment=GK_GROUP=gktunnel-users
+Environment=GK_SOCKET_GROUP=gktunnel
+Environment=GK_HELPER_SOCKET=/run/gk-tunnel/helper.sock
+Environment=GK_STATE_DIR=/var/lib/gk-helper
+RuntimeDirectory=gk-tunnel
+RuntimeDirectoryMode=0755
+StateDirectory=gk-helper
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=3
+UMask=0077
+MemoryMax=100M
+
+# Light hardening only: the helper has to edit /etc/passwd, /etc/shadow and /etc/group and see all processes.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,6 +1,6 @@
 # Deploying GK Tunnel: Ubuntu 20.04, 1 GB RAM, gktunnel.duckdns.org
 
-> **Simulation only.** SSH accounts are managed by a mock provider. This deployment creates no Linux users, enforces no bandwidth or connection limits and monitors no SSH sessions.
+> **Real accounts need one more step.** This guide installs the dashboard. To let it create and manage real SSH accounts, follow `docs/GO-LIVE-REAL-ACCOUNTS.md` afterwards. Per-customer bandwidth is not measured.
 
 > **Ubuntu 20.04 left standard support in 2025.** Security updates need Ubuntu Pro (`sudo pro status`). Plan a move to a newer release.
 

@@ -1,6 +1,7 @@
 [Unit]
 Description=GK Tunnel dashboard
-After=network.target
+After=network.target gk-tunnel-helper.service
+Wants=gk-tunnel-helper.service
 StartLimitIntervalSec=300
 StartLimitBurst=10
 
