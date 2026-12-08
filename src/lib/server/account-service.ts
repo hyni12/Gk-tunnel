@@ -78,6 +78,71 @@ export function createAccountService(provider: SshAccountProvider) {
   }
 
   return {
+    /** Live connections grouped by user, measured on the server. */
+    async sessions() {
+      const list = await provider.listSessions();
+      const known = new Set((await db.sshAccount.findMany({ select: { username: true } })).map((a) => a.username));
+      const by = new Map<string, { username: string; connections: number; longestSeconds: number }>();
+      for (const x of list) {
+        const e = by.get(x.username) ?? { username: x.username, connections: 0, longestSeconds: 0 };
+        e.connections++; e.longestSeconds = Math.max(e.longestSeconds, x.seconds); by.set(x.username, e);
+      }
+      return [...by.values()].map((e) => ({ ...e, inDashboard: known.has(e.username) })).sort((a, b) => a.username.localeCompare(b.username));
+    },
+
+    disconnect(actor: Actor, username: string) {
+      return exclusive(async () => {
+        let closed = 0;
+        await onServer(actor, username, async () => { closed = await provider.disconnectUser(username); });
+        await db.auditLog.create({ data: entry("session.disconnected", actor, `${username} (${closed})`) });
+        return closed;
+      });
+    },
+
+    /** Compares the dashboard records with the accounts that really exist on the server. Changes nothing. */
+    async syncReport() {
+      const [records, serverUsers] = await Promise.all([db.sshAccount.findMany({ orderBy: { username: "asc" } }), provider.listUsers()]);
+      const real = new Map(serverUsers.map((u) => [u.username, u]));
+      const missingOnServer: string[] = [], drift: { username: string; problems: string[] }[] = [];
+      for (const a of records) {
+        const u = real.get(a.username);
+        if (!u) { missingOnServer.push(a.username); continue; }
+        const problems: string[] = [];
+        const shouldLock = a.suspended;
+        if (u.locked !== shouldLock) problems.push(shouldLock ? "Suspended here but not locked on the server" : "Locked on the server but active here");
+        const day = a.expiresAt.toISOString().slice(0, 10);
+        if (u.expiryDate !== day) problems.push(`Expiry differs (dashboard ${day}, server ${u.expiryDate ?? "none"})`);
+        if (u.maxConnections !== a.maxConnections) problems.push(`Connection limit differs (dashboard ${a.maxConnections}, server ${u.maxConnections ?? "none"})`);
+        if (problems.length) drift.push({ username: a.username, problems });
+      }
+      const recorded = new Set(records.map((a) => a.username));
+      const notInDashboard = serverUsers.filter((u) => !recorded.has(u.username)).map((u) => u.username);
+      return { missingOnServer, drift, notInDashboard, checked: records.length };
+    },
+
+    /** Every repair is explicit and per account. The dashboard record is the source of truth for settings. */
+    repair(actor: Actor, input: { username: string; action: "push" | "forget" | "remove-from-server" }) {
+      return exclusive(async () => {
+        const record = await db.sshAccount.findUnique({ where: { username: input.username } });
+        if (input.action === "push") {
+          if (!record) throw new AccountError(404, "Account not found");
+          await onServer(actor, record.username, async () => {
+            await provider.setExpiry(record.username, record.expiresAt);
+            await provider.setConnectionLimit(record.username, record.maxConnections);
+            await provider.setLocked(record.username, record.suspended);
+          });
+        } else if (input.action === "forget") {
+          if (!record) throw new AccountError(404, "Account not found");
+          if ((await provider.listUsers()).some((u) => u.username === record.username)) throw new AccountError(409, "That account exists on the server. Use delete instead.");
+          await db.sshAccount.delete({ where: { id: record.id } });
+        } else {
+          if (record) throw new AccountError(409, "That account is recorded in the dashboard. Delete it there instead.");
+          await onServer(actor, input.username, () => provider.deleteUser(input.username));
+        }
+        await db.auditLog.create({ data: entry("sync.repaired", actor, `${input.action}: ${input.username}`) });
+      });
+    },
+
     async list({ query = "", status }: { query?: string; status?: AccountStatus } = {}) {
       const q = query.trim().toLowerCase().slice(0, 32);
       const accounts = await db.sshAccount.findMany({

@@ -8,6 +8,8 @@
  */
 export type ProvisionInput = { username: string; password: string; expiresAt: Date; maxConnections: number };
 
+export type ServerUser = { username: string; locked: boolean; expiryDate: string | null; maxConnections: number | null };
+
 export type SshSession = { username: string; pid: number; seconds: number };
 
 export interface SshAccountProvider {
@@ -24,6 +26,8 @@ export interface SshAccountProvider {
   listSessions(username?: string): Promise<SshSession[]>;
   /** Closes every open connection of the user; returns how many. */
   disconnectUser(username: string): Promise<number>;
+  /** Every account the server manages for us, as the server really has it. */
+  listUsers(): Promise<ServerUser[]>;
   /** null = this provider cannot observe connections. */
   countConnections(username: string): Promise<number | null>;
 }

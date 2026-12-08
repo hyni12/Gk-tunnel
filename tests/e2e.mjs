@@ -49,7 +49,7 @@ const call = (path, { method = "POST", body = {}, cookie, origin = BASE, ip = "1
     headers: { "Content-Type": type, "X-Real-IP": ip, ...(origin && { Origin: origin }), ...(cookie && { Cookie: cookie }) } });
 const login = (password, opts = {}) => call("/api/auth/login", { body: { username: "tester", password }, ...opts });
 const get = (path, cookie) => fetch(BASE + path, { redirect: "manual", headers: cookie ? { Cookie: cookie } : {} });
-const ROUTES = ["/", "/accounts", "/bandwidth", "/notifications", "/monitoring", "/cloudfront", "/settings"];
+const ROUTES = ["/", "/accounts", "/sessions", "/sync", "/bandwidth", "/notifications", "/monitoring", "/cloudfront", "/settings"];
 const ACCOUNT_ROUTES = ["/accounts/new", "/accounts/1"];
 
 node(["scripts/migrate.mjs"]);
@@ -240,6 +240,55 @@ async function accountTests(page) {
     assert.equal((await api("POST", `/api/accounts/${record("bob_1").id}/suspend`, {})).status, 409);
     assert.equal(record("bob_1").suspended, 0); assert.deepEqual(audits("account.operation_failed"), ["bob_1"]);
   });
+  const orphanName = "orphan_x";
+  await test("connections and sync: endpoints require authentication and a matching origin", async () => {
+    for (const path of ["/api/sessions", "/api/sync"]) {
+      assert.equal((await get(path)).status, 401, path);
+      assert.equal((await call(path, { method: "POST", body: { username: "alice", action: "push" }, cookie: "gk_session=forged" })).status, 401, path);
+      assert.equal((await api("POST", path, { username: "alice", action: "push" }, { origin: "https://evil.example" })).status, 403, path);
+    }
+  });
+  await test("sync: an account whose server user is gone is reported, and a server user the dashboard does not know is reported", async () => {
+    execFileSync("useradd", ["-M", "-N", "-g", GROUP, "-d", "/nonexistent", "-s", "/usr/sbin/nologin", orphanName]);
+    const report = (await (await api("GET", "/api/sync")).json()).report;
+    assert.ok(report.missingOnServer.includes("bob_1"), JSON.stringify(report)); assert.ok(report.notInDashboard.includes(orphanName), JSON.stringify(report));
+  });
+  await test("sync: changed expiry on the server is detected and 'push' puts the dashboard settings back", async () => {
+    execFileSync("chage", ["-E", "2031-01-01", "alice"]);
+    const drifted = (await (await api("GET", "/api/sync")).json()).report.drift.find((d) => d.username === "alice");
+    assert.ok(drifted && drifted.problems.some((p) => /Expiry differs/.test(p)), JSON.stringify(drifted));
+    assert.equal((await api("POST", "/api/sync", { username: "alice", action: "push" })).status, 200);
+    assert.ok(!(await (await api("GET", "/api/sync")).json()).report.drift.some((d) => d.username === "alice"));
+    assert.deepEqual(audits("sync.repaired").filter((d) => d.startsWith("push")), ["push: alice"]);
+  });
+  await test("sync: removing an unknown server user works, but never a recorded account or a user outside the managed group", async () => {
+    assert.equal((await api("POST", "/api/sync", { username: "alice", action: "remove-from-server" })).status, 409);
+    assert.ok(server_("alice"));
+    assert.ok((await api("POST", "/api/sync", { username: "nobody", action: "remove-from-server" })).status >= 400);
+    assert.ok(lines("/etc/passwd").some((p) => p[0] === "nobody"));
+    assert.equal((await api("POST", "/api/sync", { username: orphanName, action: "remove-from-server" })).status, 200);
+    assert.ok(!lines("/etc/passwd").some((p) => p[0] === orphanName));
+  });
+  await test("sync: 'forget' removes the record of a missing account, and refuses when the account exists on the server", async () => {
+    assert.equal((await api("POST", "/api/sync", { username: "alice", action: "forget" })).status, 409);
+    assert.ok(record("alice"));
+    assert.equal((await api("POST", "/api/sync", { username: "bob_1", action: "forget" })).status, 200);
+    assert.equal(record("bob_1"), undefined);
+  });
+  await test("sync: invalid input is rejected", async () => {
+    for (const body of [{ username: "../etc", action: "push" }, { username: "alice", action: "format-disk" }, { username: "alice", action: "push", extra: 1 }]) assert.equal((await api("POST", "/api/sync", body)).status, 400);
+  });
+  await test("connections: nobody connected is a measured zero; disconnect works, is audited, and refuses unmanaged users", async () => {
+    assert.deepEqual((await (await api("GET", "/api/sessions")).json()).sessions, []);
+    const r = await api("POST", "/api/sessions", { username: "alice" }); assert.equal(r.status, 200); assert.equal((await r.json()).closed, 0);
+    assert.deepEqual(audits("session.disconnected"), ["alice (0)"]);
+    assert.equal((await api("POST", "/api/sessions", { username: "Not Valid" })).status, 400);
+    assert.ok((await api("POST", "/api/sessions", { username: "root" })).status >= 400);
+  });
+  await test("connections and sync pages load and say what they measured", async () => {
+    await page.goto(BASE + "/sessions"); await page.getByTestId("no-sessions").waitFor();
+    await page.goto(BASE + "/sync"); await page.getByTestId("sync-summary").waitFor();
+  });
 }
 
 try {
@@ -336,7 +385,7 @@ try {
     assert.equal(await page.getByTestId("service-card").count(), 5);
   });
   await test("future modules show a planned placeholder with no controls", async () => {
-    for (const route of ROUTES.slice(2, 6)) {
+    for (const route of ROUTES.slice(4, 8)) {
       await page.goto(BASE + route);
       await page.getByText("planned for a future development phase").waitFor();
       assert.equal(await page.locator("main button, main input, main form").count(), 0, route);
