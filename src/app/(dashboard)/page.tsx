@@ -40,13 +40,13 @@ export default async function OverviewPage() {
 
   return (
     <>
-      <PageHeader title="Overview" description="Statistics appear here as their modules are built. A dash means no data source is connected, not zero." />
+      <PageHeader title="Overview" description="A dash means that figure is not measured yet. It does not mean zero." />
       {GROUPS.map((group) => (
         <section key={group.title} className="mb-6">
           <h2 className="mb-3 font-mono text-xs uppercase tracking-wider text-muted-foreground">{group.title}</h2>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             {group.cards.map((card) => card.label in known
-              ? <StatCard key={card.label} {...card} value={String(known[card.label])} note="Dashboard records (simulation mode)" />
+              ? <StatCard key={card.label} {...card} value={String(known[card.label])} note="Counted from the dashboard database" />
               : <StatCard key={card.label} {...card} value={null} />)}
           </div>
         </section>

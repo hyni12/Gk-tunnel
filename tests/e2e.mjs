@@ -1,6 +1,7 @@
 // End-to-end tests against a production build, using a throwaway database.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { mkdtempSync, readdirSync, rmSync, statSync, mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -16,7 +17,10 @@ const PORT = 3111;
 const BASE = `http://localhost:${PORT}`;
 const PASSWORD = "e2e-initial-passphrase";
 const NEW_PASSWORD = "e2e-changed-passphrase";
-const baseEnv = { ...process.env, DATABASE_URL: `file:${dbFile}`, APP_ORIGIN: BASE, COOKIE_SECURE: "false", TRUST_PROXY: "true", BACKUP_DIR: join(dir, "backups") };
+if (process.getuid?.() !== 0) { console.log("These tests create real Linux users and must run as root (use a disposable machine)."); process.exit(2); }
+const GROUP = "gkt-e2e";
+const helperEnv = { GK_HELPER_SOCKET: join(dir, "helper.sock"), GK_GROUP: GROUP, GK_SOCKET_GROUP: "root", GK_STATE_DIR: join(dir, "state"), GK_NOLOGIN: "/usr/sbin/nologin", GK_ENFORCE_MS: "1000" };
+const baseEnv = { ...process.env, ...helperEnv, SSH_PROVIDER: "helper", DATABASE_URL: `file:${dbFile}`, APP_ORIGIN: BASE, COOKIE_SECURE: "false", TRUST_PROXY: "true", BACKUP_DIR: join(dir, "backups") };
 const shots = process.env.SHOTS_DIR;
 if (shots) mkdirSync(shots, { recursive: true });
 
@@ -49,6 +53,10 @@ const ROUTES = ["/", "/accounts", "/bandwidth", "/notifications", "/monitoring",
 const ACCOUNT_ROUTES = ["/accounts/new", "/accounts/1"];
 
 node(["scripts/migrate.mjs"]);
+execFileSync("groupadd", [GROUP]);
+const helper = spawn("node", ["helper/gk-helper.mjs"], { env: { ...process.env, ...helperEnv }, stdio: "pipe" });
+let helperLog = ""; helper.stdout.on("data", (d) => (helperLog += d)); helper.stderr.on("data", (d) => (helperLog += d));
+for (let i = 0; i < 50 && !(await import("node:fs")).existsSync(helperEnv.GK_HELPER_SOCKET); i++) await new Promise((r) => setTimeout(r, 100));
 let server = await startServer(PORT, baseEnv);
 const browser = await chromium.launch();
 const problems = [];
@@ -74,10 +82,18 @@ async function pickTheme(page, name) {
   await saved;
 }
 
+const lines = (f) => readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => l.split(":"));
+const managedNames = () => { const gid = lines("/etc/group").find((g) => g[0] === GROUP)?.[2]; return lines("/etc/passwd").filter((p) => p[3] === gid).map((p) => p[0]).sort(); };
+function realUser(name) {
+  if (!managedNames().includes(name)) return undefined;
+  const sh = lines("/etc/shadow").find((l) => l[0] === name);
+  let max = null; try { max = JSON.parse(readFileSync(join(helperEnv.GK_STATE_DIR, "limits.json"), "utf8"))[name] ?? null; } catch {}
+  return { passwordHash: sh[1], locked: sh[1].startsWith("!") ? 1 : 0, expiresAt: new Date((Number(sh[7]) - 1) * 86_400_000).toISOString(), maxConnections: max };
+}
 const query = (sql, ...args) => { const d = new Database(dbFile, { readonly: true }); const r = d.prepare(sql).all(...args); d.close(); return r; };
 const dayFromNow = (days) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
-const ACCOUNT_PASSWORD = "Sim-account-pass-1";
-const RESET_PASSWORD = "Sim-account-pass-2";
+const ACCOUNT_PASSWORD = "Real-account-pass-1";
+const RESET_PASSWORD = "Real-account-pass-2";
 let keptId;
 
 async function accountTests(page) {
@@ -87,7 +103,7 @@ async function accountTests(page) {
     : call(path, { method, body, cookie, ...opts });
   const valid = (over = {}) => ({ username: "alice", password: ACCOUNT_PASSWORD, expiryDate: dayFromNow(30), bandwidthLimitGb: 50, maxConnections: 2, description: "first", ...over });
   const record = (name) => query("SELECT * FROM SshAccount WHERE username = ?", name)[0];
-  const server_ = (name) => query("SELECT * FROM MockSshUser WHERE username = ?", name)[0];
+  const server_ = (name) => realUser(name);
   const audits = (action) => query("SELECT detail FROM AuditLog WHERE action = ?", action).map((r) => r.detail);
   const visible = (name) => page.getByRole("button", { name, exact: true }).filter({ visible: true });
 
@@ -113,7 +129,7 @@ async function accountTests(page) {
     await page.waitForURL(`${BASE}/accounts`);
     await page.getByRole("link", { name: "alice", exact: true }).filter({ visible: true }).waitFor();
     assert.equal(record("alice").bandwidthLimitMb, 51200);
-    assert.ok(server_("alice").passwordHash.startsWith("scrypt$"));
+    assert.match(server_("alice").passwordHash, /^\$(6|y|5)\$/); assert.equal(execFileSync("getent", ["passwd", "alice"]).toString().includes("/usr/sbin/nologin"), true);
     assert.deepEqual(audits("account.created"), ["alice"]);
   });
   await test("accounts: duplicates are rejected, including parallel requests", async () => {
@@ -128,27 +144,26 @@ async function accountTests(page) {
       { expiryDate: "2020-01-01" }, { expiryDate: "2027-02-30" }, { expiryDate: "9999-01-01" },
       { bandwidthLimitGb: -1 }, { bandwidthLimitGb: "50" }, { maxConnections: 0 }, { maxConnections: 1.5 }, { maxConnections: 101 },
       { description: "x".repeat(501) }, { suspended: false }];
-    const before = query("SELECT * FROM MockSshUser").length;
+    const before = managedNames().length;
     for (const over of bad) assert.equal((await api("POST", "/api/accounts", valid({ username: "carol", ...over }))).status, 400, JSON.stringify(over).slice(0, 60));
-    assert.equal(query("SELECT * FROM MockSshUser").length, before);
+    assert.equal(managedNames().length, before);
     for (const id of ["999", "abc", "-1"]) assert.equal((await api("POST", `/api/accounts/${id}/suspend`, {})).status, 404, id);
   });
   await test("accounts: API responses and audit log contain no passwords or hashes", async () => {
     const id = record("alice").id;
     for (const path of ["/api/accounts", `/api/accounts/${id}`]) {
       const text = await (await api("GET", path)).text();
-      assert.doesNotMatch(text, /password"|passwordHash|scrypt\$|Sim-account/);
-      assert.match(text, /"bandwidthUsedBytes":null/); assert.match(text, /"currentConnections":null/);
+      assert.doesNotMatch(text, /password"|passwordHash|scrypt\$|Real-account/);
+      assert.match(text, /"bandwidthUsedBytes":null/);
     }
-    assert.doesNotMatch(JSON.stringify(query("SELECT * FROM AuditLog")), /Sim-account|scrypt\$/);
+    assert.doesNotMatch(JSON.stringify(query("SELECT * FROM AuditLog")), /Real-account|scrypt\$/);
   });
-  await test("accounts: details show unavailable usage and connections", async () => {
+  await test("accounts: usage is unavailable, connections are measured", async () => {
     keptId = record("alice").id;
     await page.goto(`${BASE}/accounts/${keptId}`);
-    for (const label of ["Current usage", "Current connections"]) {
-      assert.match(await page.locator("dl > div", { hasText: label }).innerText(), /Not available/);
-    }
-    await page.getByText("Simulation mode.").waitFor();
+    assert.match(await page.locator("dl > div", { hasText: "Current usage" }).innerText(), /Not available/);
+    assert.match(await page.locator("dl > div", { hasText: "Current connections" }).innerText(), /\n0$/); // measured on the server
+    assert.equal(await page.getByText(/Simulation mode/i).count(), 0);
   });
   await test("accounts: suspend and reactivate", async () => {
     await page.goto(`${BASE}/accounts`);
@@ -221,7 +236,7 @@ async function accountTests(page) {
     assert.deepEqual(audits("account.deleted"), ["erin"]);
   });
   await test("accounts: a failed server step changes nothing and is audited", async () => {
-    const d = new Database(dbFile); d.prepare("DELETE FROM MockSshUser WHERE username = 'bob_1'").run(); d.close();
+    execFileSync("userdel", ["bob_1"]);
     assert.equal((await api("POST", `/api/accounts/${record("bob_1").id}/suspend`, {})).status, 409);
     assert.equal(record("bob_1").suspended, 0); assert.deepEqual(audits("account.operation_failed"), ["bob_1"]);
   });
@@ -436,7 +451,10 @@ try {
     assert.equal((await login(PASSWORD)).status, 403);
   });
 } finally {
-  await browser.close(); server.child.kill(); rmSync(dir, { recursive: true, force: true });
+  await browser.close(); server.child.kill(); helper.kill();
+  for (const u of managedNames()) { try { execFileSync("userdel", [u]); } catch {} }
+  try { execFileSync("groupdel", [GROUP]); } catch {}
+  rmSync(dir, { recursive: true, force: true });
 }
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

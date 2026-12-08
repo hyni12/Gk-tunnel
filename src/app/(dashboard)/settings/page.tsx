@@ -52,7 +52,7 @@ export default async function SettingsPage() {
               ["Mode", process.env.NODE_ENV],
               ["Node.js", process.version],
               ["Database", "SQLite"],
-              ["SSH provider", getSshProvider().name === "mock" ? "Mock (simulation, no server changes)" : "Disabled (changes refused)"],
+              ["SSH provider", getSshProvider().live ? "Linux helper (real accounts)" : "Disabled (changes refused)"],
               ["Secure cookies", secure ? "On" : "Off (local testing only)"],
               ["Trusted proxy", process.env.TRUST_PROXY === "true" ? "On" : "Off"],
               ["Session limit", `${SESSION_MAX_AGE_MS / 3_600_000} h, ${SESSION_IDLE_MS / 3_600_000} h idle`],

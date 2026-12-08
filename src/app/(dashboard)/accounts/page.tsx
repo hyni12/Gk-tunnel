@@ -1,7 +1,7 @@
 import { Plus, Search, Users } from "lucide-react";
 import Link from "next/link";
 import { AccountActions } from "@/components/accounts/actions";
-import { SimulationNotice, StatusBadge } from "@/components/accounts/parts";
+import { StatusBadge } from "@/components/accounts/parts";
 import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -46,7 +46,6 @@ export default async function AccountsPage({ searchParams }: { searchParams: Pro
         <PageHeader title="SSH Accounts" description="Create and manage SSH accounts and their limits." />
         <Button asChild><Link href="/accounts/new"><Plus />New account</Link></Button>
       </div>
-      <SimulationNotice />
       <div className="mb-3 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <form action="/accounts" className="flex gap-2 lg:w-80" role="search">
           {status && <input type="hidden" name="status" value={status} />}

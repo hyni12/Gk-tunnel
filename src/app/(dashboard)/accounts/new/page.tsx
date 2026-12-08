@@ -1,4 +1,3 @@
-import { SimulationNotice } from "@/components/accounts/parts";
 import { PageHeader } from "@/components/page-header";
 import { Card, CardContent } from "@/components/ui/card";
 import { todayUtc } from "@/lib/accounts";
@@ -12,7 +11,6 @@ export default async function NewAccountPage() {
   return (
     <>
       <PageHeader title="New SSH account" description="Set the login, expiry and limits." />
-      <SimulationNotice />
       <Card><CardContent><CreateForm today={todayUtc()} /></CardContent></Card>
     </>
   );

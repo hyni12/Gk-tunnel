@@ -8,6 +8,8 @@
  */
 export type ProvisionInput = { username: string; password: string; expiresAt: Date; maxConnections: number };
 
+export type SshSession = { username: string; pid: number; seconds: number };
+
 export interface SshAccountProvider {
   readonly name: string;
   /** false = nothing happens on any real server. */
@@ -18,6 +20,10 @@ export interface SshAccountProvider {
   setExpiry(username: string, expiresAt: Date): Promise<void>;
   setConnectionLimit(username: string, maxConnections: number): Promise<void>;
   deleteUser(username: string): Promise<void>;
+  /** Open authenticated SSH connections, measured on the server. */
+  listSessions(username?: string): Promise<SshSession[]>;
+  /** Closes every open connection of the user; returns how many. */
+  disconnectUser(username: string): Promise<number>;
   /** null = this provider cannot observe connections. */
   countConnections(username: string): Promise<number | null>;
 }

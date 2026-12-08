@@ -1,8 +1,8 @@
 import { DisabledSshProvider } from "./disabled-provider";
-import { MockSshProvider } from "./mock-provider";
+import { HelperSshProvider } from "./helper-provider";
 import type { SshAccountProvider } from "./provider";
 
-/** Only the mock exists; live server operations are not implemented. */
+/** SSH_PROVIDER=helper uses the real server helper. Anything else refuses every change. */
 export function getSshProvider(): SshAccountProvider {
-  return (process.env.SSH_PROVIDER || "mock") === "mock" ? new MockSshProvider() : new DisabledSshProvider();
+  return process.env.SSH_PROVIDER === "helper" ? new HelperSshProvider() : new DisabledSshProvider();
 }

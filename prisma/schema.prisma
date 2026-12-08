@@ -74,11 +74,3 @@ model SshAccount {
   @@index([expiresAt])
 }
 
-/// The mock provider's pretend server. Unused by a real provider.
-model MockSshUser {
-  username       String   @id
-  passwordHash   String
-  locked         Boolean  @default(false)
-  expiresAt      DateTime
-  maxConnections Int
-}

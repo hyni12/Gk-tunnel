@@ -3,7 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
 import { AccountActions } from "@/components/accounts/actions";
-import { SimulationNotice, StatusBadge } from "@/components/accounts/parts";
+import { StatusBadge } from "@/components/accounts/parts";
 import { LocalTime } from "@/components/local-time";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -57,7 +57,6 @@ export default async function AccountPage({ params }: { params: Promise<{ id: st
         <h1 className="break-all font-mono text-xl font-semibold">{account.username}</h1>
         <AccountActions id={account.id} username={account.username} suspended={account.status === "suspended"} afterDelete="/accounts" />
       </div>
-      <SimulationNotice />
       <div className="grid items-start gap-3 lg:grid-cols-2">
         <Card className="lg:col-span-2">
           <CardHeader><CardTitle>Details</CardTitle></CardHeader>
