@@ -3,11 +3,12 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
 import { AccountActions } from "@/components/accounts/actions";
-import { StatusBadge } from "@/components/accounts/parts";
+import { LimitBadge, StatusBadge } from "@/components/accounts/parts";
+import { ResetUsageButton } from "@/components/accounts/reset-usage";
 import { LocalTime } from "@/components/local-time";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { formatAllowance, todayUtc } from "@/lib/accounts";
+import { formatAllowance, formatBytes, todayUtc } from "@/lib/accounts";
 import { AccountError } from "@/lib/server/account-service";
 import { accountService, parseId } from "@/lib/server/accounts";
 import { requireAdmin } from "@/lib/server/session";
@@ -40,11 +41,11 @@ export default async function AccountPage({ params }: { params: Promise<{ id: st
 
   const facts: [string, ReactNode][] = [
     ["Username", account.username],
-    ["Status", <StatusBadge key="s" status={account.status} />],
+    ["Status", <span key="s"><StatusBadge status={account.status} /><LimitBadge show={account.overLimit} /></span>],
     ["Created", <LocalTime key="c" iso={account.createdAt} />],
     ["Expiry date", `${account.expiryDate} (end of day, UTC)${account.expired ? " · passed" : ""}`],
     ["Bandwidth allowance", formatAllowance(account.bandwidthLimitGb)],
-    ["Current usage", account.bandwidthUsedBytes ?? unavailable],
+    ["Current usage", account.bandwidthUsedBytes === null ? unavailable : <span key="u" className="flex flex-wrap items-center gap-3">{formatBytes(account.bandwidthUsedBytes)}<ResetUsageButton id={account.id} username={account.username} /></span>],
     ["Maximum simultaneous connections", account.maxConnections],
     ["Current connections", account.currentConnections ?? unavailable],
     ["Password last set", <LocalTime key="p" iso={account.passwordChangedAt} />],

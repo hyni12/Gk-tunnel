@@ -44,9 +44,12 @@ export default async function OverviewPage() {
   const pct = (used: number | null, total: number | null) => (used === null || !total ? null : `${Math.round((used / total) * 100)}%`);
   let connected: number | null = null;
   try { const p = getSshProvider(); if (p.live) connected = (await p.listSessions()).length; } catch {}
+  let totalUsed: number | null = null;
+  try { const p = getSshProvider(); const u = p.live ? await p.getUsage() : null; if (u) totalUsed = u.reduce((n, x) => n + x.bytes, 0); } catch {}
   const measured: Record<string, { value: string | null; note: string }> = {
     "Currently connected users": { value: connected === null ? null : String(connected), note: "Live SSH sessions counted on the server" },
     "Server CPU usage": { value: stats.cpuPercent === null ? null : `${stats.cpuPercent}%`, note: stats.load1 === null ? "Measured now" : `Measured now. Load average ${stats.load1}` },
+    "Total bandwidth consumed": { value: totalUsed === null ? null : formatBytes(totalUsed), note: "Sum of what the server counted for all accounts since each was created or last reset" },
     "Server uptime": { value: stats.uptimeSeconds === null ? null : formatUptime(stats.uptimeSeconds), note: "Time since the server last started" },
     "RAM usage": { value: pct(stats.memUsedBytes, stats.memTotalBytes), note: stats.memUsedBytes === null || stats.memTotalBytes === null ? "" : `${formatBytes(stats.memUsedBytes)} of ${formatBytes(stats.memTotalBytes)}${stats.swapUsedBytes ? `, swap in use ${formatBytes(stats.swapUsedBytes)}` : ""}` },
     "Disk usage": { value: pct(stats.diskUsedBytes, stats.diskTotalBytes), note: stats.diskUsedBytes === null || stats.diskTotalBytes === null ? "" : `${formatBytes(stats.diskUsedBytes)} of ${formatBytes(stats.diskTotalBytes)}` },

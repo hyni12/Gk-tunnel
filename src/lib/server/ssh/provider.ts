@@ -6,9 +6,11 @@
  * passes arguments without a shell, sends passwords on stdin, and only ever
  * touches users it created itself.
  */
-export type ProvisionInput = { username: string; password: string; expiresAt: Date; maxConnections: number };
+export type ProvisionInput = { username: string; password: string; expiresAt: Date; maxConnections: number; quotaBytes?: number | null };
 
-export type ServerUser = { username: string; locked: boolean; expiryDate: string | null; maxConnections: number | null };
+export type ServerUser = { username: string; locked: boolean; expiryDate: string | null; maxConnections: number | null; quotaBytes: number | null; usageBytes: number; overQuota: boolean };
+
+export type UsageEntry = { username: string; bytes: number; quotaBytes: number | null; overQuota: boolean };
 
 export type SshSession = { username: string; pid: number; seconds: number };
 
@@ -26,6 +28,12 @@ export interface SshAccountProvider {
   listSessions(username?: string): Promise<SshSession[]>;
   /** Closes every open connection of the user; returns how many. */
   disconnectUser(username: string): Promise<number>;
+  /** Data limit in bytes (null = unlimited). At the limit the server closes connections and refuses logins. */
+  setQuota(username: string, bytes: number | null): Promise<void>;
+  /** Sets the measured usage back to zero. */
+  resetUsage(username: string): Promise<void>;
+  /** Bytes carried per account, measured on the server. null = this provider cannot measure. */
+  getUsage(): Promise<UsageEntry[] | null>;
   /** Every account the server manages for us, as the server really has it. */
   listUsers(): Promise<ServerUser[]>;
   /** null = this provider cannot observe connections. */

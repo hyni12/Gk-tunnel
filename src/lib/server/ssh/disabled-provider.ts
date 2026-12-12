@@ -15,6 +15,9 @@ export class DisabledSshProvider implements SshAccountProvider {
   deleteUser() { return this.refuse(); }
   async listSessions() { return []; }
   disconnectUser() { return this.refuse(); }
+  setQuota() { return this.refuse(); }
+  resetUsage() { return this.refuse(); }
+  async getUsage() { return null; }
   listUsers() { return this.refuse(); }
   async countConnections() { return null; }
 }

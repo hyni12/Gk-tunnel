@@ -10,7 +10,7 @@ import net from "node:net";
 if (process.getuid?.() !== 0) { console.log("Must run as root on a disposable machine."); process.exit(2); }
 const dir = mkdtempSync(join(tmpdir(), "gk-live-"));
 const GROUP = "gkt-live", PORT = 2299, SOCK = join(dir, "h.sock");
-const helperEnv = { GK_HELPER_SOCKET: SOCK, GK_GROUP: GROUP, GK_SOCKET_GROUP: "root", GK_STATE_DIR: join(dir, "state"), GK_ENFORCE_MS: "1000" };
+const helperEnv = { GK_HELPER_SOCKET: SOCK, GK_GROUP: GROUP, GK_SOCKET_GROUP: "root", GK_STATE_DIR: join(dir, "state"), GK_ENFORCE_MS: "1000", GK_USAGE_MS: "500", GK_SSHD_PORT: String(PORT) };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const rpc = (req) => new Promise((res, rej) => { const s = net.createConnection(SOCK); let d = ""; s.on("connect", () => s.write(JSON.stringify(req) + "\n")); s.on("data", (x) => (d += x)); s.on("error", rej); s.on("close", () => res(JSON.parse(d))); });
 const sessions = async (u) => (await rpc({ op: "sessions", username: u })).sessions.length;
@@ -21,17 +21,24 @@ async function test(name, fn) { try { await fn(); passed++; console.log(`PASS ${
 
 /** Opens a real SSH tunnel with password auth; resolves true if authentication succeeded and it stays up. */
 let lport = 23000;
-function connect(user, password) {
+function connect(user, password, target = "127.0.0.1:22") {
+  const port = lport++;
   const child = spawn("sshpass", ["-e", "ssh", "-v", "-N", "-p", String(PORT), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
-    "-o", "PreferredAuthentications=password", "-o", "PubkeyAuthentication=no", "-o", "ConnectTimeout=5", "-L", `127.0.0.1:${lport++}:127.0.0.1:22`, `${user}@127.0.0.1`],
+    "-o", "PreferredAuthentications=password", "-o", "PubkeyAuthentication=no", "-o", "ConnectTimeout=5", "-L", `127.0.0.1:${port}:${target}`, `${user}@127.0.0.1`],
     { env: { ...process.env, SSHPASS: password }, stdio: ["ignore", "ignore", "pipe"] });
   let err = ""; child.stderr.on("data", (d) => (err += d)); procs.push(child);
-  return { child, err: () => err, alive: () => child.exitCode === null && child.signalCode === null };
+  return { child, lport: port, err: () => err, alive: () => child.exitCode === null && child.signalCode === null };
 }
 async function loginWorks(user, password) {
   const c = connect(user, password); await sleep(4500);
   const ok = c.alive() && /Authenticated to/.test(c.err()); c.child.kill(); await sleep(300); return ok;
 }
+
+const MB = 1024 * 1024;
+const sink = net.createServer((c) => { c.on("error", () => {}); c.on("data", () => {}); c.write(Buffer.alloc(Number(process.env.SINK_BYTES || 6 * MB))); }).listen(2398, "127.0.0.1");
+/** Pulls data through an open tunnel; resolves with the bytes received before the connection ended or the wait ran out. */
+const pull = (port, waitMs) => new Promise((res) => { let n = 0; const s = net.connect(port, "127.0.0.1"); s.on("data", (d) => (n += d.length)); s.on("error", () => {}); s.on("close", () => res(n)); setTimeout(() => { s.destroy(); res(n); }, waitMs); });
+const usageOf = async (u) => (await rpc({ op: "usage" })).users.find((x) => x.username === u);
 
 const setup = async () => {
   execFileSync("groupadd", [GROUP]); mkdirSync("/run/sshd", { recursive: true });
@@ -89,6 +96,42 @@ try {
     await rpc({ op: "setExpiry", username: "gkt_live1", expiryDate: day(-1) }); await sleep(2000);
     assert.equal(c.alive(), false); assert.equal(await loginWorks("gkt_live1", "Live-pass-two-2"), false);
   });
+  await test("data usage: bytes carried by the customer's real connection are counted", async () => {
+    await rpc({ op: "setExpiry", username: "gkt_live1", expiryDate: day(30) }); await rpc({ op: "resetUsage", username: "gkt_live1" });
+    const c = connect("gkt_live1", "Live-pass-two-2", "127.0.0.1:2398"); await sleep(4500); assert.equal(c.alive(), true, c.err().slice(-200));
+    const got = await pull(c.lport, 6000); await sleep(1500);
+    const u = (await usageOf("gkt_live1")).bytes; c.child.kill(); await sleep(800);
+    assert.ok(got >= 6 * MB, `client received ${got}`); assert.ok(u >= 6 * MB && u < 7.5 * MB, `counted ${u} for ${got} received`);
+    const after = (await usageOf("gkt_live1")).bytes; await sleep(1500); assert.equal((await usageOf("gkt_live1")).bytes, after, "usage must not grow with no traffic");
+  });
+  await test("data limit: at the limit the connection is cut and logins are refused; raising the limit restores access", async () => {
+    await rpc({ op: "resetUsage", username: "gkt_live1" }); await rpc({ op: "setQuota", username: "gkt_live1", bytes: 3 * MB });
+    const c = connect("gkt_live1", "Live-pass-two-2", "127.0.0.1:2398"); await sleep(4500); assert.equal(c.alive(), true);
+    await pull(c.lport, 5000); await sleep(1500);
+    assert.equal(c.alive(), false, "the connection should have been closed at the limit");
+    const u = await usageOf("gkt_live1"); assert.equal(u.overQuota, true); assert.ok(u.bytes >= 3 * MB);
+    assert.equal(await loginWorks("gkt_live1", "Live-pass-two-2"), false);
+    const listed = (await rpc({ op: "list" })).users.find((x) => x.username === "gkt_live1"); assert.equal(listed.locked, false, "a quota lock is not an administrator suspension"); assert.equal(listed.overQuota, true);
+    await rpc({ op: "setQuota", username: "gkt_live1", bytes: 500 * MB });
+    assert.equal((await usageOf("gkt_live1")).overQuota, false); assert.equal(await loginWorks("gkt_live1", "Live-pass-two-2"), true);
+  });
+  await test("data limit: reset usage restores access; removing the limit means unlimited; suspension and limit do not undo each other", async () => {
+    await rpc({ op: "setQuota", username: "gkt_live1", bytes: 1 * MB });
+    const c = connect("gkt_live1", "Live-pass-two-2", "127.0.0.1:2398"); await sleep(4500); await pull(c.lport, 4000); await sleep(1500);
+    assert.equal((await usageOf("gkt_live1")).overQuota, true); c.child.kill();
+    await rpc({ op: "resetUsage", username: "gkt_live1" }); await rpc({ op: "setQuota", username: "gkt_live1", bytes: 50 * MB });
+    assert.equal((await usageOf("gkt_live1")).overQuota, false); assert.equal(await loginWorks("gkt_live1", "Live-pass-two-2"), true);
+    await rpc({ op: "setLocked", username: "gkt_live1", locked: true }); await rpc({ op: "setQuota", username: "gkt_live1", bytes: 1 * MB });
+    await rpc({ op: "setQuota", username: "gkt_live1", bytes: 500 * MB });
+    assert.equal(await loginWorks("gkt_live1", "Live-pass-two-2"), false, "still suspended after the limit was raised");
+    assert.equal((await rpc({ op: "list" })).users.find((x) => x.username === "gkt_live1").locked, true);
+    await rpc({ op: "setLocked", username: "gkt_live1", locked: false }); assert.equal(await loginWorks("gkt_live1", "Live-pass-two-2"), true);
+    await rpc({ op: "setQuota", username: "gkt_live1", bytes: null }); assert.equal((await usageOf("gkt_live1")).quotaBytes, null);
+  });
+  await test("data limit: invalid values and unmanaged users are refused", async () => {
+    for (const bytes of [0, -5, 1.5, "10", 2 ** 60]) assert.equal((await rpc({ op: "setQuota", username: "gkt_live1", bytes })).ok, false, String(bytes));
+    assert.equal((await rpc({ op: "setQuota", username: "root", bytes: 5 })).ok, false);
+  });
   await test("a user outside the managed group cannot log in or be managed", async () => {
     execFileSync("useradd", ["-M", "-s", "/usr/sbin/nologin", "gkt_other"]); execFileSync("chpasswd", [], { input: "gkt_other:Other-pass-123\n" });
     try {
@@ -105,7 +148,7 @@ try {
     assert.equal((await rpc({ op: "list" })).users.length, 0);
   });
 } finally {
-  for (const p of procs) { try { p.kill("SIGKILL"); } catch {} }
+  sink.close(); for (const p of procs) { try { p.kill("SIGKILL"); } catch {} }
   const out = (await rpc({ op: "list" }).catch(() => ({ users: [] }))).users;
   for (const u of out) { try { execFileSync("userdel", [u.username]); } catch {} }
   try { execFileSync("groupdel", [GROUP]); } catch {}

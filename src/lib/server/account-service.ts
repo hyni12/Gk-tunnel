@@ -1,11 +1,11 @@
 import type { Prisma, SshAccount } from "../../generated/prisma/client";
 import {
-  endOfDayUtc, gbToMb, mbToGb,
+  endOfDayUtc, gbToMb, mbToBytes, mbToGb,
   type AccountStatus, type AccountView,
 } from "../accounts";
 import type { AuditAction } from "./audit";
 import { db } from "./db";
-import { ProviderError, type SshAccountProvider } from "./ssh/provider";
+import { ProviderError, type SshAccountProvider, type UsageEntry } from "./ssh/provider";
 
 export class AccountError extends Error {
   constructor(readonly status: 400 | 404 | 409 | 502, message: string) { super(message); }
@@ -26,13 +26,13 @@ export function statusOf(account: Pick<SshAccount, "suspended" | "expiresAt">, n
   return account.expiresAt <= now ? "expired" : "active";
 }
 
-function toView(a: SshAccount, currentConnections: number | null = null): AccountView {
+function toView(a: SshAccount, currentConnections: number | null = null, usage?: UsageEntry): AccountView {
   return {
     id: a.id, username: a.username, description: a.description, status: statusOf(a), expired: a.expiresAt <= new Date(),
     expiryDate: a.expiresAt.toISOString().slice(0, 10), bandwidthLimitGb: mbToGb(a.bandwidthLimitMb),
     maxConnections: a.maxConnections, createdAt: a.createdAt.toISOString(),
     passwordChangedAt: a.passwordChangedAt.toISOString(),
-    bandwidthUsedBytes: null, currentConnections,
+    bandwidthUsedBytes: usage?.bytes ?? null, currentConnections, overLimit: usage?.overQuota ?? false,
   };
 }
 
@@ -77,6 +77,11 @@ export function createAccountService(provider: SshAccountProvider) {
     }
   }
 
+  /** Measured usage per account; null when the server cannot be asked. Never guessed. */
+  async function usageMap() {
+    try { const list = await provider.getUsage(); return list ? new Map(list.map((u) => [u.username, u])) : null; } catch { return null; }
+  }
+
   return {
     /** Live connections grouped by user, measured on the server. */
     async sessions() {
@@ -113,6 +118,8 @@ export function createAccountService(provider: SshAccountProvider) {
         const day = a.expiresAt.toISOString().slice(0, 10);
         if (u.expiryDate !== day) problems.push(`Expiry differs (dashboard ${day}, server ${u.expiryDate ?? "none"})`);
         if (u.maxConnections !== a.maxConnections) problems.push(`Connection limit differs (dashboard ${a.maxConnections}, server ${u.maxConnections ?? "none"})`);
+        const wantQuota = mbToBytes(a.bandwidthLimitMb);
+        if (u.quotaBytes !== wantQuota) problems.push(`Data limit differs (dashboard ${wantQuota === null ? "unlimited" : `${a.bandwidthLimitMb} MB`}, server ${u.quotaBytes === null ? "unlimited" : `${Math.round(u.quotaBytes / 1048576)} MB`})`);
         if (problems.length) drift.push({ username: a.username, problems });
       }
       const recorded = new Set(records.map((a) => a.username));
@@ -129,6 +136,7 @@ export function createAccountService(provider: SshAccountProvider) {
           await onServer(actor, record.username, async () => {
             await provider.setExpiry(record.username, record.expiresAt);
             await provider.setConnectionLimit(record.username, record.maxConnections);
+            await provider.setQuota(record.username, mbToBytes(record.bandwidthLimitMb));
             await provider.setLocked(record.username, record.suspended);
           });
         } else if (input.action === "forget") {
@@ -150,7 +158,8 @@ export function createAccountService(provider: SshAccountProvider) {
         orderBy: { username: "asc" },
       });
       // Matched here because SQL LIKE would treat "_", which usernames may contain, as a wildcard.
-      return accounts.filter((a) => a.username.includes(q)).map((a) => toView(a));
+      const usage = await usageMap();
+      return accounts.filter((a) => a.username.includes(q)).map((a) => toView(a, null, usage?.get(a.username)));
     },
 
     async counts() {
@@ -161,7 +170,7 @@ export function createAccountService(provider: SshAccountProvider) {
     async get(id: number) {
       const account = await find(id);
       const connections = await provider.countConnections(account.username).catch(() => null);
-      return toView(account, connections);
+      return toView(account, connections, (await usageMap())?.get(account.username));
     },
 
     create(actor: Actor, input: { username: string; password: string; expiryDate: string; bandwidthLimitGb: number | null; maxConnections: number; description: string }) {
@@ -169,7 +178,7 @@ export function createAccountService(provider: SshAccountProvider) {
         const { username, password, maxConnections, description } = input;
         if (await db.sshAccount.findUnique({ where: { username } })) throw new AccountError(409, "That username already exists");
         const expiresAt = endOfDayUtc(input.expiryDate);
-        await onServer(actor, username, () => provider.createUser({ username, password, expiresAt, maxConnections }));
+        await onServer(actor, username, () => provider.createUser({ username, password, expiresAt, maxConnections, quotaBytes: mbToBytes(gbToMb(input.bandwidthLimitGb)) }));
         try {
           const [account] = await db.$transaction([
             db.sshAccount.create({ data: { username, description, expiresAt, maxConnections, bandwidthLimitMb: gbToMb(input.bandwidthLimitGb) } }),
@@ -217,10 +226,24 @@ export function createAccountService(provider: SshAccountProvider) {
     updateLimits(actor: Actor, id: number, input: { bandwidthLimitGb: number | null; maxConnections: number; description: string }) {
       return exclusive(async () => {
         const account = await find(id);
+        const newQuota = mbToBytes(gbToMb(input.bandwidthLimitGb)), oldQuota = mbToBytes(account.bandwidthLimitMb);
         return change(actor, account, "account.limits_updated",
           { bandwidthLimitMb: gbToMb(input.bandwidthLimitGb), maxConnections: input.maxConnections, description: input.description },
-          () => provider.setConnectionLimit(account.username, input.maxConnections),
-          () => provider.setConnectionLimit(account.username, account.maxConnections));
+          async () => {
+            await provider.setConnectionLimit(account.username, input.maxConnections);
+            try { await provider.setQuota(account.username, newQuota); }
+            catch (error) { await provider.setConnectionLimit(account.username, account.maxConnections).catch(() => undefined); throw error; }
+          },
+          async () => { await provider.setConnectionLimit(account.username, account.maxConnections); await provider.setQuota(account.username, oldQuota); });
+      });
+    },
+
+    /** Sets the measured usage back to zero (and lifts a data-limit block). */
+    resetUsage(actor: Actor, id: number) {
+      return exclusive(async () => {
+        const account = await find(id);
+        await onServer(actor, account.username, () => provider.resetUsage(account.username));
+        await db.auditLog.create({ data: entry("account.usage_reset", actor, account.username) });
       });
     },
 

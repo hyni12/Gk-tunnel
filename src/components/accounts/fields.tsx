@@ -42,7 +42,7 @@ export function LimitFields({ bandwidthLimitGb, maxConnections = 1, description 
           <input type="checkbox" name="unlimited" checked={unlimited} onChange={(e) => setUnlimited(e.target.checked)} className="size-4 accent-(--primary)" />
           Unlimited
         </label>
-        <p className="mt-1 text-xs text-muted-foreground">Recorded only. Usage is not measured or enforced yet.</p>
+        <p className="mt-1 text-xs text-muted-foreground">Counted on the server for this account. At the limit the connection is closed and the account cannot connect until you raise the limit or reset its usage. A few MB can pass before the server notices.</p>
       </div>
       <div>
         <Label htmlFor="maxConnections">Maximum simultaneous connections</Label>

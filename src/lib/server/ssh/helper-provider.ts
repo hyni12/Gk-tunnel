@@ -1,5 +1,5 @@
 import net from "node:net";
-import { ProviderError, type ProvisionInput, type ServerUser, type SshAccountProvider, type SshSession } from "./provider";
+import { ProviderError, type ProvisionInput, type ServerUser, type SshAccountProvider, type SshSession, type UsageEntry } from "./provider";
 
 type Reply = { ok: boolean; code?: string; message?: string; [k: string]: unknown };
 
@@ -33,7 +33,7 @@ export class HelperSshProvider implements SshAccountProvider {
   }
 
   async createUser(i: ProvisionInput) {
-    await this.ok({ op: "create", username: i.username, password: i.password, expiryDate: isoDay(i.expiresAt), maxConnections: i.maxConnections });
+    await this.ok({ op: "create", username: i.username, password: i.password, expiryDate: isoDay(i.expiresAt), maxConnections: i.maxConnections, quotaBytes: i.quotaBytes ?? null });
   }
   async setPassword(username: string, password: string) { await this.ok({ op: "setPassword", username, password }); }
   async setLocked(username: string, locked: boolean) { await this.ok({ op: "setLocked", username, locked }); }
@@ -44,6 +44,9 @@ export class HelperSshProvider implements SshAccountProvider {
     return ((await this.ok({ op: "sessions", username })).sessions as SshSession[]) ?? [];
   }
   async disconnectUser(username: string): Promise<number> { return Number((await this.ok({ op: "disconnect", username })).closed ?? 0); }
+  async setQuota(username: string, bytes: number | null) { await this.ok({ op: "setQuota", username, bytes }); }
+  async resetUsage(username: string) { await this.ok({ op: "resetUsage", username }); }
+  async getUsage(): Promise<UsageEntry[]> { return ((await this.ok({ op: "usage" })).users as UsageEntry[]) ?? []; }
   async listUsers(): Promise<ServerUser[]> { return ((await this.ok({ op: "list" })).users as ServerUser[]) ?? []; }
   async countConnections(username: string) { return (await this.listSessions(username)).length; }
 }

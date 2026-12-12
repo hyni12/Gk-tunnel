@@ -67,6 +67,13 @@ export const emptySchema = z.strictObject({});
 
 export const gbToMb = (gb: number | null) => (gb === null ? null : Math.round(gb * 1024));
 export const mbToGb = (mb: number | null) => (mb === null ? null : Math.round((mb / 1024) * 100) / 100);
+export const MIB = 1024 * 1024;
+export const mbToBytes = (mb: number | null) => (mb === null ? null : mb * MIB);
+export function formatBytes(n: number): string {
+  const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; let v = n;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return `${v.toFixed(i === 0 ? 0 : 2)} ${u[i]}`;
+}
 export const formatAllowance = (gb: number | null) => (gb === null ? "Unlimited" : `${gb} GB`);
 
 export type AccountView = {
@@ -75,4 +82,6 @@ export type AccountView = {
   createdAt: string; passwordChangedAt: string;
   /** null = not measured. Never replace with a made-up number. */
   bandwidthUsedBytes: number | null; currentConnections: number | null;
+  /** The data limit was reached: connections are cut and logins refused until the limit is raised or usage reset. */
+  overLimit: boolean;
 };

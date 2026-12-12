@@ -2,7 +2,7 @@
 
 Private, browser-based VPN management command center for a single administrator.
 
-**Status: real SSH account management.** The dashboard manages real Linux accounts through a small root-owned helper (`helper/gk-helper.mjs`) and shows live connections, server CPU/RAM/disk/uptime and service status. Per-customer bandwidth accounting, CloudFront figures, notifications and configuration export are **not** implemented; the dashboard shows "Not available" for them. `gateway/gk-ws-gateway.mjs` is the NPV Tunnel gateway (HTTP 101, then a raw pipe to 127.0.0.1:2222).
+**Status: real SSH account management.** The dashboard manages real Linux accounts through a small root-owned helper (`helper/gk-helper.mjs`) and shows live connections, server CPU/RAM/disk/uptime and service status. Per-customer data limits are counted from kernel TCP counters and enforced by the helper (verified in a test environment; see `docs/GO-LIVE-REAL-ACCOUNTS.md` to verify on a server). CloudFront figures, notifications and configuration export are **not** implemented; the dashboard shows "Not available" for them. `gateway/gk-ws-gateway.mjs` is the NPV Tunnel gateway (HTTP 101, then a raw pipe to 127.0.0.1:2222).
 
 ## Requirements
 
@@ -97,7 +97,7 @@ All require the administrator session; writes also require a matching `Origin`.
 
 `SshAccountProvider` (`src/lib/server/ssh/provider.ts`) is implemented by `HelperSshProvider`, a client of the root helper over a Unix socket (`/run/gk-tunnel/helper.sock`, root:gktunnel, mode 0660). The web service keeps `NoNewPrivileges` and never gets sudo. The helper accepts only fixed operations, re-validates every field, uses no shell, takes passwords on stdin, and touches only users in the group `gktunnel-users` (uid 1000 or higher). Every 5 seconds it closes open connections of locked or expired users and connections above a user's limit (newest first). Expiry and suspension are also enforced by Linux itself at login.
 
-The **Connections** page lists live SSH sessions and can disconnect a user. **Server Sync** compares dashboard records with the real accounts and offers explicit, per-account repairs. Bandwidth is not measured per customer.
+The **Connections** page lists live SSH sessions and can disconnect a user. **Server Sync** compares dashboard records with the real accounts and offers explicit, per-account repairs. Data usage is counted per account and enforced at the limit.
 
 Going live on a server: see `docs/GO-LIVE-REAL-ACCOUNTS.md`.
 

@@ -88,7 +88,8 @@ function realUser(name) {
   if (!managedNames().includes(name)) return undefined;
   const sh = lines("/etc/shadow").find((l) => l[0] === name);
   let max = null; try { max = JSON.parse(readFileSync(join(helperEnv.GK_STATE_DIR, "limits.json"), "utf8"))[name] ?? null; } catch {}
-  return { passwordHash: sh[1], locked: sh[1].startsWith("!") ? 1 : 0, expiresAt: new Date((Number(sh[7]) - 1) * 86_400_000).toISOString(), maxConnections: max };
+  let st = {}; try { st = JSON.parse(readFileSync(join(helperEnv.GK_STATE_DIR, "state.json"), "utf8")); } catch {}
+  return { passwordHash: sh[1], locked: sh[1].startsWith("!") ? 1 : 0, expiresAt: new Date((Number(sh[7]) - 1) * 86_400_000).toISOString(), maxConnections: max, quotaBytes: st.quota?.[name] ?? null, usageBytes: st.usage?.[name] ?? 0 };
 }
 const query = (sql, ...args) => { const d = new Database(dbFile, { readonly: true }); const r = d.prepare(sql).all(...args); d.close(); return r; };
 const dayFromNow = (days) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
@@ -154,14 +155,15 @@ async function accountTests(page) {
     for (const path of ["/api/accounts", `/api/accounts/${id}`]) {
       const text = await (await api("GET", path)).text();
       assert.doesNotMatch(text, /password"|passwordHash|scrypt\$|Real-account/);
-      assert.match(text, /"bandwidthUsedBytes":null/);
+      assert.match(text, /"bandwidthUsedBytes":0/);
     }
     assert.doesNotMatch(JSON.stringify(query("SELECT * FROM AuditLog")), /Real-account|scrypt\$/);
   });
-  await test("accounts: usage is unavailable, connections are measured", async () => {
+  await test("accounts: data limit is applied on the server at creation; usage and connections are measured", async () => {
     keptId = record("alice").id;
+    assert.equal(server_("alice").quotaBytes, 50 * 1024 * 1024 * 1024, "50 GB limit must reach the server");
     await page.goto(`${BASE}/accounts/${keptId}`);
-    assert.match(await page.locator("dl > div", { hasText: "Current usage" }).innerText(), /Not available/);
+    assert.match(await page.locator("dl > div", { hasText: "Current usage" }).innerText(), /0 B/);
     assert.match(await page.locator("dl > div", { hasText: "Current connections" }).innerText(), /\n0$/); // measured on the server
     assert.equal(await page.getByText(/Simulation mode/i).count(), 0);
   });
@@ -198,7 +200,18 @@ async function accountTests(page) {
     await page.getByRole("button", { name: "Save settings" }).click();
     await page.getByText("Settings saved.").waitFor();
     assert.equal(record("alice").bandwidthLimitMb, null); assert.equal(record("alice").description, "updated note");
+    assert.equal(server_("alice").quotaBytes, null, "unlimited must remove the server limit");
     assert.equal(server_("alice").maxConnections, 7); assert.deepEqual(audits("account.limits_updated"), ["alice"]);
+  });
+  await test("accounts: a data limit change reaches the server, and usage can be reset (audited)", async () => {
+    await page.getByLabel("Unlimited").uncheck(); await page.getByLabel("Bandwidth allowance (GB)").fill("0.1");
+    await page.getByRole("button", { name: "Save settings" }).click(); await page.getByText("Settings saved.").waitFor();
+    assert.equal(server_("alice").quotaBytes, 102 * 1024 * 1024); assert.equal(record("alice").bandwidthLimitMb, 102);
+    assert.equal((await api("POST", `/api/accounts/${keptId}/usage`, {}, { origin: "https://evil.example" })).status, 403);
+    assert.equal((await call(`/api/accounts/${keptId}/usage`, { method: "POST", body: {}, cookie: null })).status, 401);
+    assert.equal((await api("POST", `/api/accounts/${keptId}/usage`, {})).status, 200);
+    assert.deepEqual(audits("account.usage_reset"), ["alice"]); assert.equal(server_("alice").usageBytes, 0);
+    assert.equal((await api("POST", "/api/accounts/9999/usage", {})).status, 404);
   });
   await test("accounts: search and status filters, including an expired account", async () => {
     for (const username of ["dave", "erin"]) assert.equal((await api("POST", "/api/accounts", valid({ username }))).status, 201);
@@ -379,9 +392,9 @@ try {
     assert.equal(counted.length, 3);
     for (const t of counted) { assert.match(t, /\n0\n/); assert.doesNotMatch(t, /Not available/); }
     // Bandwidth and CloudFront are not measured anywhere yet: they must stay unavailable, never a made-up number.
-    for (const t of texts.filter((t) => /Total bandwidth|Remaining bandwidth|CloudFront/.test(t))) { assert.match(t, /Not available/); assert.doesNotMatch(t, /\d/); }
+    for (const t of texts.filter((t) => /Remaining bandwidth|CloudFront/.test(t))) { assert.match(t, /Not available/); assert.doesNotMatch(t, /\d/); }
     // Live figures read from the machine must show a number and no 'Not available'.
-    for (const t of texts.filter((t) => /CPU usage|RAM usage|Disk usage|uptime|connected users/.test(t))) { assert.doesNotMatch(t, /Not available/); assert.match(t, /\d/); }
+    for (const t of texts.filter((t) => /CPU usage|RAM usage|Disk usage|uptime|connected users|Total bandwidth/.test(t))) { assert.doesNotMatch(t, /Not available/); assert.match(t, /\d/); }
     assert.equal(await page.getByTestId("service-card").count(), 5);
   });
   await test("future modules show a planned placeholder with no controls", async () => {

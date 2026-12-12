@@ -6,7 +6,7 @@ export type AuditAction =
   | "admin.created" | "admin.password_reset"
   | "account.created" | "account.suspended" | "account.reactivated" | "account.deleted"
   | "account.password_reset" | "account.expiry_extended" | "account.limits_updated" | "account.operation_failed"
-  | "session.disconnected" | "sync.repaired";
+  | "session.disconnected" | "sync.repaired" | "account.usage_reset";
 
 export const AUDIT_LABELS: Record<AuditAction, string> = {
   "auth.login": "Signed in",
@@ -28,6 +28,7 @@ export const AUDIT_LABELS: Record<AuditAction, string> = {
   "account.operation_failed": "SSH account operation failed",
   "session.disconnected": "Connections closed by administrator",
   "sync.repaired": "Dashboard and server synchronised",
+  "account.usage_reset": "SSH account data usage reset",
 };
 
 /** Oldest entries beyond this are dropped, so the log cannot fill the disk. */
